@@ -216,6 +216,36 @@ check('the analyser\'s mnemonics are mapped to the system\'s analytes',
   patient?.parsed_values?.some(v => v.code === 'HGB' && v.analyte === 'Haemoglobin'),
   JSON.stringify(patient?.parsed_values?.map(v => `${v.code}->${v.analyte}`)));
 
+/*
+ * A reading transmitted with its own reference interval keeps it.
+ *
+ * R-6 is the reference ranges field, and the parser has always read it, but
+ * for a long time nothing carried it past the parser into the stored reading —
+ * so the report could never fall back to it. That fallback is the whole
+ * provision for a sample whose patient has no date of birth on file: this
+ * laboratory's intervals are age-banded, an unknown age fits none of them, and
+ * the analyser's own interval is then the only one there is. Dropped in
+ * between, a report for such a sample prints a result with no range beside it
+ * and no flag, which is the quietest way to lose an abnormal result.
+ */
+await sendAstm(PORT_HAEM2, [
+  'H|\\^&|||XN-550^1.0|||||||P|1|20260829113000',
+  'P|1||||^^||||||||||||||||||||||||||',
+  'O|1|SC260829-0199||^^^^FBC|R||20260829112800|||||||||||||||||F',
+  'R|1|^^^WBC|6.21|10*3/uL|4.0 to 10.0|N||F||||20260829112900',
+  'R|2|^^^HGB|19.8|g/dL|13.0 to 17.0|H||F||||20260829112900',
+  'L|1|N',
+]);
+await wait(600);
+const ranged = ((await j(`/instrument-links/${haemLink.json.id}/messages`, { token: A })).json ?? [])
+  .find(m => m.sample_id === 'SC260829-0199');
+const rangedBy = Object.fromEntries((ranged?.parsed_values ?? []).map(v => [v.code, v]));
+check('a transmitted reference interval survives into the stored reading',
+  rangedBy.WBC?.referenceRange === '4.0 to 10.0', JSON.stringify(rangedBy.WBC));
+check('and so does the analyser\'s own flag beside it',
+  rangedBy.HGB?.referenceRange === '13.0 to 17.0' && rangedBy.HGB?.flag === 'H',
+  JSON.stringify(rangedBy.HGB));
+
 // The same analyser, running its control.
 await sendAstm(PORT_HAEM2, [
   'H|\\^&|||XN-550^1.0|||||||P|1|20260829080000',

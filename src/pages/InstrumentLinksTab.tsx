@@ -587,8 +587,19 @@ function LinkRow({ link, canEdit, busy, fetching, onStart, onStop, onEdit, onMes
           {link.section_name && <span>{link.section_name}</span>}
           <span>{LINK_PROTOCOL_LABELS[link.protocol]?.split('(')[0].trim() ?? link.protocol}</span>
           <span>
+            {/*
+              * Every mode says where it is reached, in its own terms.
+              *
+              * A serial link fell through to the watched-folder wording and
+              * printed "watches null", because it has no folder — it has a
+              * cable. A link describing itself with the word "null" reads as
+              * a link that is broken.
+              */}
             {link.mode === 'server' ? `listening on ${link.listen_host || 'every interface'}:${link.listen_port ?? '—'}`
               : link.mode === 'client' ? `dials ${link.remote_host}:${link.remote_port}`
+              : link.mode === 'serial'
+                ? `${link.serial_path || 'no port set'} at ${link.serial_baud ?? 9600} `
+                  + `${link.serial_data_bits ?? 8}${String(link.serial_parity ?? 'none')[0].toUpperCase()}${link.serial_stop_bits ?? 1}`
               : link.mode === 'lhims_tap' ? `reads ${link.tap_path}`
               : `watches ${link.watch_path}`}
           </span>

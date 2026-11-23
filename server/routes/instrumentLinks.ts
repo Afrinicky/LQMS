@@ -1123,6 +1123,11 @@ export function instrumentLinkRoutes() {
     const link = db.prepare(`SELECT l.id, l.name, l.mode, l.role, l.protocol, l.state, l.state_detail,
           l.listen_host, l.listen_port, l.remote_host, l.remote_port, l.watch_path, l.file_pattern,
           l.tap_path, l.tap_offset, l.last_message_at, l.messages_received,
+          -- The cable, for a link that has one. Without these the live view
+          -- could not say which port it had opened or on what settings, which
+          -- are the four things that decide whether the bytes arrive readable.
+          l.serial_path, l.serial_baud, l.serial_data_bits, l.serial_stop_bits,
+          l.serial_parity, l.serial_flow, l.poll_mode,
           e.name AS equipment_name
         FROM instrument_links l LEFT JOIN equipment_items e ON e.id = l.equipment_id
         WHERE l.id = ?`).get(req.params.id) as any;

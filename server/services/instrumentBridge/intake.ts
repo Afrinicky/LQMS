@@ -38,6 +38,10 @@ export interface IntakeValue {
   value?: unknown;
   unit?: string | null;
   flag?: string | null;
+  /** The range the analyser transmitted, in the unit of `unit`. */
+  referenceRange?: string | null;
+  /** The transmitted range of a reading since rescaled, kept for the record only. */
+  referenceRangeOriginal?: string | null;
 }
 
 export interface TransmissionIntake {

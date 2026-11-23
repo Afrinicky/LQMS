@@ -23,6 +23,11 @@ type LiveFeed = {
     remote_host: string | null; remote_port: number | null;
     watch_path: string | null; file_pattern: string | null;
     tap_path: string | null; tap_offset: number | null;
+    // A cabled analyser: the port and the four settings both ends must agree on.
+    serial_path?: string | null; serial_baud?: number | null;
+    serial_data_bits?: number | null; serial_stop_bits?: number | null;
+    serial_parity?: string | null; serial_flow?: string | null;
+    poll_mode?: string | null;
     last_message_at: string | null; messages_received: number;
     equipment_name: string | null;
   };
@@ -146,6 +151,24 @@ export default function LiveTransmission({ linkId, canEdit = false, onClose }: {
     setup.push(['FOLDER', String(link?.watch_path ?? '—')]);
     setup.push(['PATTERN', link?.file_pattern || 'every file']);
     setup.push(['MODE', 'watched folder']);
+  } else if (link?.mode === 'serial') {
+    /*
+     * A cable, described as a cable.
+     *
+     * A serial link fell through to the branch below and was described as a
+     * read-only copy of the LHIMS client's log, with a PATH, a FOLLOWING and
+     * an OFFSET — none of which it has. Somebody diagnosing a silent serial
+     * link was shown the settings of an entirely different kind of link, and
+     * the four settings that actually decide whether the bytes arrive
+     * readable were nowhere on the screen.
+     */
+    setup.push(['PORT', String(link?.serial_path ?? '—')]);
+    setup.push(['LINE', `${link?.serial_baud ?? 9600} ${link?.serial_data_bits ?? 8}`
+      + `${String(link?.serial_parity ?? 'none')[0].toUpperCase()}${link?.serial_stop_bits ?? 1}`]);
+    setup.push(['HANDSHAKE', String(link?.serial_flow ?? 'hardware')]);
+    setup.push(['RESULTS', String(link?.poll_mode ?? 'listen') === 'ask'
+      ? `asked for by ${PRODUCT}` : 'sent by the analyser\u2019s software']);
+    setup.push(['MODE', 'a serial cable, straight into this computer']);
   } else {
     setup.push(['PATH', String(link?.tap_path ?? '—')]);
     setup.push(['FOLLOWING', feed?.following?.file ?? '—']);
