@@ -203,8 +203,106 @@ check('it counts the links', Number(over.json?.links) >= 3, JSON.stringify(over.
 check('and reports the LHIMS-owned one as left alone, not as a failure',
   Number(over.json?.failing ?? 0) === 0, `failing=${over.json?.failing}`);
 
+/* ==========================================================================
+   [7] The folder as the bench actually sets it up
+   --------------------------------------------------------------------------
+   Reported from a live bench, on a BT1500 writing exports to a folder: the
+   link said it was listening, the folder filled up, and nothing ever arrived.
+   Three separate faults, each of which on its own loses every result in
+   silence, and all three are held shut here.
+
+   THE PATTERN. The field is filled in with what the files are — "txt". Read
+   as a glob that is a filename, which matches a file CALLED txt, so every
+   export was passed over without a word.
+
+   THE SWEEP THAT NEVER CAME BACK. A file is read only once it has been seen
+   unchanged for two seconds. The watcher gives exactly one look, 750ms after
+   the last write, when the file is still too new — so it went on the pending
+   list, writing had stopped so no further event ever came, and the poll timer
+   only runs for folders that cannot be watched at all. A file dropped into a
+   watchable folder was noted as pending and then never looked at again.
+
+   THE SENTENCE. "Nothing new in the folder" is what the screen said in every
+   one of those cases, and for an empty folder, and for a folder read
+   yesterday. Four different things to do about it, one sentence.
+   ======================================================================== */
+console.log('\n[7] A folder set up the way a bench sets one up');
+
+const benchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-folder-'));
+const EXPORT_LINE = (code, value, unit, lo, hi) =>
+  ['SMP0001', 'SURNAME', 'GIVEN', 'D', '20241120', '09:15:00', '', code, code, 'METHOD',
+    unit, '1', 'mmol/L', '0.05000', value, '', '0', '0.00000', '', 'S', '1.00000', '0', lo, hi].join('|');
+const EXPORT_FILE = [
+  EXPORT_LINE('ALB', '4.10000', 'g/dL', '3.50000', '5.20000'),
+  EXPORT_LINE('CRE', '1.02000', 'mg/dL', '0.60000', '1.10000'),
+].join('\r\n') + '\r\n';
+
+// Set up exactly as reported: pattern "txt", and the protocol still saying
+// host-polled because the cable was tried first.
+const bench = await j('/instrument-links', { method: 'POST', token: A, body: {
+  name: `Bench folder ${stamp}`, role: 'sechlims_only', mode: 'file_drop', protocol: 'bt1500',
+  profileKey: 'bt1500', watchPath: benchDir, filePattern: 'txt',
+  autoStart: true, forwardTarget: 'lhims_api', fetchEnabled: false,
+} });
+check('the link saves as the bench set it up', bench.status === 201, JSON.stringify(bench.json));
+const benchId = bench.json?.id;
+
+const benchCount = async () => {
+  const m = (await j(`/instrument-links/${benchId}/messages`, { token: A })).json;
+  return (Array.isArray(m) ? m : (m?.rows ?? m?.messages ?? [])).length;
+};
+
+// An empty folder says so, rather than "nothing new".
+const emptySaid = await j(`/instrument-links/${benchId}/fetch`, { method: 'POST', token: A });
+check('an empty folder says it is empty', /empty/i.test(String(emptySaid.json?.note)), String(emptySaid.json?.note));
+
+// Nobody presses anything. The analyser simply exports.
+await new Promise(r => setTimeout(r, 400));
+fs.writeFileSync(path.join(benchDir, 'Export20241120.TXT'), EXPORT_FILE, 'latin1');
+await new Promise(r => setTimeout(r, 9000));
+check('a file dropped in is read with nobody pressing anything', (await benchCount()) === 1,
+  `${await benchCount()} message(s)`);
+
+const benchMsg = ((await j(`/instrument-links/${benchId}/messages`, { token: A })).json ?? [])[0];
+const benchVals = Array.isArray(benchMsg?.parsed_values) ? benchMsg.parsed_values : [];
+check('"txt" was understood as the extension it is', benchVals.length === 2, JSON.stringify(benchVals));
+/*
+ * The link was left saying host-polled, which is the serial protocol, and the
+ * serial parser finds nothing in an export file. The reading is recovered
+ * because a message that yields nothing is re-read as the shape it actually
+ * has — and, just as importantly, the bench is TOLD, so the setting gets
+ * corrected instead of being quietly worked around for ever.
+ */
+check('and the export was read as an export, though the link says host-polled',
+  benchVals.some(v => v.code === 'CRE' && v.value === '1.02000'), JSON.stringify(benchVals));
+const benchFeed = (await j(`/instrument-links/${benchId}/events`, { token: A })).json ?? {};
+const benchLines = (benchFeed.events ?? []).map(e => String(e.text ?? ''));
+check('and the bench is told to correct the protocol rather than left mis-set',
+  benchLines.some(line => /set to BT1500/i.test(line) && /BT1500_FILE/i.test(line)),
+  JSON.stringify(benchLines.filter(l => /protocol|BT1500/i.test(l)).slice(0, 3)));
+check('the analyser\'s own range came with it',
+  benchVals.find(v => v.code === 'CRE')?.referenceRange === '0.60000 to 1.10000',
+  JSON.stringify(benchVals.find(v => v.code === 'CRE')));
+
+// Looking again reads nothing twice, and says why.
+const againSaid = await j(`/instrument-links/${benchId}/fetch`, { method: 'POST', token: A });
+check('looking again does not read it a second time', (await benchCount()) === 1, `${await benchCount()}`);
+check('and the screen says they were read before, not "nothing new"',
+  /read before/i.test(String(againSaid.json?.note)), String(againSaid.json?.note));
+
+// A pattern that genuinely excludes everything names itself.
+const picky = await j('/instrument-links', { method: 'POST', token: A, body: {
+  name: `Bench pattern ${stamp}`, role: 'sechlims_only', mode: 'file_drop', protocol: 'bt1500',
+  profileKey: 'bt1500', watchPath: benchDir, filePattern: '*.csv',
+  autoStart: true, forwardTarget: 'lhims_api', fetchEnabled: false,
+} });
+const pickySaid = await j(`/instrument-links/${picky.json?.id}/fetch`, { method: 'POST', token: A });
+check('a pattern that matches nothing says so, and quotes itself',
+  /none matching "\*\.csv"/i.test(String(pickySaid.json?.note)), String(pickySaid.json?.note));
+
 /* --------------------------------------------------------------- tidy up */
-for (const linkId of [id, lhims.json?.id, listening.json?.id].filter(Boolean)) {
+try { fs.rmSync(benchDir, { recursive: true, force: true }); } catch { /* a temp folder */ }
+for (const linkId of [id, lhims.json?.id, listening.json?.id, benchId, picky.json?.id].filter(Boolean)) {
   await j(`/instrument-links/${linkId}`, { method: 'DELETE', token: A });
 }
 try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* a temp folder */ }

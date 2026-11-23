@@ -1796,6 +1796,14 @@ export function looksLikeBt1500Export(text: string): boolean {
 }
 
 export function parseFor(protocol: string, text: string): AnalyserMessage[] {
+  /*
+   * A link set to the BT1500's SERIAL protocol but handed an export file is
+   * not corrected here, deliberately. `ingest` already re-reads a message that
+   * yielded nothing using the protocol the text actually is, and it warns the
+   * bench to correct the setting. Silently reading it as an export would work
+   * and would suppress that warning, leaving a link permanently mis-set and
+   * nobody told — so the general mechanism is left to do its job.
+   */
   const kind = (!protocol || protocol === 'auto') ? (detectProtocol(text) ?? 'astm') : protocol;
   if (kind === 'hl7') return parseHl7(text);
   if (kind === 'bt1500_file') return parseBt1500Export(text);
@@ -1846,6 +1854,10 @@ export function splitTransmissions(
    * holds many samples, and the parser groups them — so there is nothing to
    * hold back waiting for a terminator that this format does not have.
    */
+  // Same reasoning as the HL7 override above: a BT1500 link handed an export
+  // file is reading a file, not a serial dialogue, and there is no EOT coming.
+  if (resolved === 'bt1500' && looksLikeBt1500Export(text)) resolved = 'bt1500_file';
+
   if (resolved === 'bt1500_file') {
     return options.final ? { complete: [text], remainder: '' } : { complete: [], remainder: text };
   }
