@@ -1164,6 +1164,23 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     for (const left of plan.unmatched || []) {
       failures.push(`${left.analyte || left.code}: this form has no field for it`);
     }
+    /*
+     * Boxes deliberately left alone because the unit could not be reconciled.
+     *
+     * These are reported exactly like any other field that was not filled, so
+     * a result withheld for its unit is as visible as one the form had no box
+     * for. A box quietly skipped is the one outcome worse than a box filled
+     * wrongly, because nobody looks for it.
+     */
+    for (const held of plan.unitReview || []) {
+      failures.push(`${held.fieldLabel || held.analyte}: ${held.units ? held.units.note : 'the unit could not be reconciled'}`);
+    }
+    /*
+     * Filled, but with no unit stated on one side to check against. Not a
+     * failure — a form naming no unit is the ordinary case — so it is said
+     * once, plainly, rather than listed as an error beside each box.
+     */
+    const unverified = (plan.unitUnverified || []).map(a => a.fieldLabel || a.analyte);
     const targets = entries.filter(entry => entry.element);
     const occupied = targets.filter(entry => textOf(entry.element) !== '');
     const free = targets.filter(entry => textOf(entry.element) === '');
@@ -1192,7 +1209,9 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
 
     const skipped = (occupied.length && !overwrite && policy === 'never') ? occupied.length : 0;
     await report(plan, filled, skipped + failures.length, overwritten, failures);
-    state.notice = `${filled} field(s) filled${skipped ? `, ${skipped} left as they were` : ''}${failures.length ? `, ${failures.length} not filled` : ''}. Review and save as usual.`;
+    state.notice = `${filled} field(s) filled${skipped ? `, ${skipped} left as they were` : ''}${failures.length ? `, ${failures.length} not filled` : ''}.`
+      + `${unverified.length ? ` ${unverified.length} field(s) state no unit on this form — check ${unverified.slice(0, 4).join(', ')}.` : ''}`
+      + ' Review and save as usual.';
     state.error = failures.length ? failures.join(' · ') : null;
     render();
   }

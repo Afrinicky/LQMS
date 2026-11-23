@@ -128,6 +128,15 @@ function verifyCandidates(db: any, adapter: AdapterRow, candidates: IdentifierCa
    */
   const controlForm = adapter.message_kind === 'control' || adapter.message_kind === 'any';
 
+  /*
+   * Everything the page showed, for the second opinion.
+   *
+   * Not for matching — the candidate being tried does that — but so a name or
+   * a barcode sitting in some other box can confirm the sample is the one
+   * this form is about. Which box each came out of is deliberately ignored.
+   */
+  const everything = candidates.map(c => c.value);
+
   for (const candidate of candidates.slice(0, 8)) {
     const verdict = verifyIdentifier(db, {
       identifier: candidate.value,
@@ -138,6 +147,7 @@ function verifyCandidates(db: any, adapter: AdapterRow, candidates: IdentifierCa
       // A patient identifier is corroboration, never the thing matched on, so
       // it is not held against itself.
       patientIdentifier: candidate.kind === 'patient' ? null : patient,
+      otherValues: everything.filter(value => value !== candidate.value),
     });
     tried.push({ kind: candidate.kind, label: candidate.label, value: candidate.value, status: verdict.status });
     if (statusAllowsFill(verdict.status) || verdict.status === 'blocked') return { verdict, candidate, tried };
@@ -280,6 +290,10 @@ export function resultFillerRoutes() {
       // Which of the page's identifiers the answer is about, so the bench can
       // see that the barcode was used and the folder number was only checked.
       matchedOn: candidate ? { kind: candidate.kind, label: candidate.label, value: candidate.value, source: candidate.source } : null,
+      // What else agreed, and whether anything did. The panel shows the count;
+      // the record keeps the detail.
+      markers: verdict.markers,
+      corroborated: verdict.corroborated,
       tried,
       scan: {
         identifiers,
@@ -365,10 +379,13 @@ export function resultFillerRoutes() {
       });
       if (!plan.assignments.length) {
         return res.status(409).json({
-          error: plan.unmatched.length
-            ? `None of the ${plan.unmatched.length} parameter(s) in this transmission matches a field on this form. Add a mapping, or an alias, under Result Filler.`
-            : 'This transmission carries no value this form can take.',
+          error: plan.unitReview.length
+            ? `${plan.unitReview.length} field(s) on this form expect a different unit from the one the analyser sent, so nothing has been filled. Correct the unit on the form, or the mapping, and check again.`
+            : plan.unmatched.length
+              ? `None of the ${plan.unmatched.length} parameter(s) in this transmission matches a field on this form. Add a mapping, or an alias, under Result Filler.`
+              : 'This transmission carries no value this form can take.',
           status: 'no_results',
+          unitReview: plan.unitReview,
           unmatched: plan.unmatched,
           unfilled: plan.unfilled,
           suggestions: plan.suggestions,
@@ -379,6 +396,11 @@ export function resultFillerRoutes() {
       payload = {
         mode: 'detected',
         assignments: plan.assignments,
+        // Held back because the form's unit contradicts the analyser's, with
+        // the reason — so a box left alone is as visible as one that filled.
+        unitReview: plan.unitReview,
+        // Filled, but with no unit stated on one side to check against.
+        unitUnverified: plan.unitUnverified,
         unmatched: plan.unmatched,
         unfilled: plan.unfilled,
         suggestions: plan.suggestions,

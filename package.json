@@ -101,7 +101,8 @@
     "validate": "npm run validate:oq && npm run validate:pq",
     "check:iqc-series": "node scripts/iqc-series-check.mjs",
     "check:link-form": "node scripts/link-form-check.mjs",
-    "check:bt1500-export": "npx tsx scripts/bt1500-export-check.mjs"
+    "check:bt1500-export": "npx tsx scripts/bt1500-export-check.mjs",
+    "check:result-identity": "npx tsx scripts/result-identity-check.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",

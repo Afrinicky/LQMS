@@ -35,6 +35,8 @@
    An adapter names its platform so the register groups sensibly and so a
    future platform is a row rather than a branch in the extension.
    ========================================================================= */
+import { sameIdentity } from './identity.js';
+
 export const FILLER_PLATFORMS = ['sechlims', 'lhims', 'lis', 'his', 'other'] as const;
 export type FillerPlatform = (typeof FILLER_PLATFORMS)[number];
 
@@ -134,12 +136,27 @@ export function normaliseIdentifier(value: unknown, rule: IdentifierNormaliser =
  * How two identifiers relate.
  *
  * `exact` is the raw strings agreeing. `normalised` is them agreeing under the
- * adapter's rule — still a match, but one worth showing the person. `partial`
- * is one containing the other, which is NOT a match: it is the shape a
- * near-miss takes and the reason a fill stops for confirmation.
+ * adapter's rule — still a match, but one worth showing the person. `core` is
+ * the same patient number written at two lengths. `partial` is one merely
+ * ending with the other, which is NOT a match: it is the shape a near-miss
+ * takes and the reason a fill stops for confirmation.
  */
-export type IdentifierAgreement = 'exact' | 'normalised' | 'partial' | 'different';
+export type IdentifierAgreement = 'exact' | 'normalised' | 'core' | 'partial' | 'different';
 
+/**
+ * Compare two identifiers under this laboratory's own rule.
+ *
+ * The one addition worth explaining is `core`. A patient number is written
+ * AR-A05-AAX4821 in the hospital's system and AAX4821 on the analyser, because
+ * the analyser was never given the facility and site prefix. Those are the
+ * same patient. Compared as text they merely resemble each other, and the
+ * filler reported a correct match as "close, not identical" and stopped — so
+ * every result on the busiest forms needed confirming by hand, which is both
+ * the slowest outcome and the one most likely to be clicked through.
+ *
+ * A laboratory that has chosen "Exactly as typed" is not overruled: it asked
+ * for text comparison and gets it.
+ */
 export function compareIdentifiers(a: unknown, b: unknown, rule: IdentifierNormaliser = 'alnum'): IdentifierAgreement {
   const rawA = String(a ?? '').trim();
   const rawB = String(b ?? '').trim();
@@ -149,6 +166,7 @@ export function compareIdentifiers(a: unknown, b: unknown, rule: IdentifierNorma
   const normB = normaliseIdentifier(rawB, rule);
   if (!normA || !normB) return 'different';
   if (normA === normB) return 'normalised';
+  if (rule !== 'none' && sameIdentity(rawA, rawB) === 'core') return 'core';
   if (normA.length >= 4 && normB.length >= 4 && (normA.endsWith(normB) || normB.endsWith(normA))) return 'partial';
   return 'different';
 }
