@@ -1525,11 +1525,24 @@ class Link {
             analyte, code: result.code,
             value: String(outcome.value), unit: want, flag: result.flag,
             originalValue: result.value, originalUnit: result.unit, unitFactor: outcome.factor,
+            /*
+             * The range the analyser sent with the reading, where it sent one.
+             *
+             * It is kept verbatim and NOT rescaled with the reading. A range in
+             * the transmitted unit beside a value in another unit would read as
+             * normal when it is not, so a converted reading surrenders its
+             * transmitted range and falls back to this laboratory's own.
+             */
+            ...(result.referenceRange ? { referenceRangeOriginal: result.referenceRange } : {}),
           };
         }
         return {
           analyte, code: result.code,
           value: result.value, unit: result.unit, flag: result.flag,
+          // Unconverted, so the analyser's own range still describes this
+          // reading and the report may print it where the laboratory has none
+          // that fits the patient.
+          ...(result.referenceRange ? { referenceRange: result.referenceRange } : {}),
           ...(outcome && !outcome.ok && result.unit
             ? { unitNote: `Kept in ${result.unit}: ${outcome.note}` }
             : {}),

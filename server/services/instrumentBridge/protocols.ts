@@ -304,7 +304,7 @@ export function cleanHl7(source: string): string {
    the shape of the records, not the make of the machine. An analyser nobody
    has ever heard of is read correctly on its first message.
    ========================================================================= */
-export function detectProtocol(source: string): 'astm' | 'hl7' | 'delimited' | 'bt1500' | null {
+export function detectProtocol(source: string): 'astm' | 'hl7' | 'delimited' | 'bt1500' | 'bt1500_file' | null {
   const text = String(source ?? '');
   if (!text.trim()) return null;
   if (/(^|[\r\n\x0b])\s*MSH\s*[|^]/.test(text)) return 'hl7';
@@ -318,6 +318,12 @@ export function detectProtocol(source: string): 'astm' | 'hl7' | 'delimited' | '
    * Reading the columns and seeing the declared count account for every
    * character is a test nothing else passes by accident.
    */
+  /*
+   * The export file before the serial dialogue, and both before plain
+   * delimited text: it is twenty-four fields with a date in the fifth, which
+   * is a far more specific thing than "contains a separator".
+   */
+  if (looksLikeBt1500Export(text)) return 'bt1500_file';
   if (looksLikeBt1500(text)) return 'bt1500';
   if (/[,;\t]/.test(clean) || /^[^\r\n]+\s*[:=]\s*\S/m.test(clean)) return 'delimited';
   return null;
@@ -1620,9 +1626,179 @@ export function splitReferenceRange(raw: unknown): { low: string | null; high: s
   return none;
 }
 
+
+/* ============================================================================
+   BT1500: the export file
+   ----------------------------------------------------------------------------
+   The other way a BT1500 gives up its results, and much the better one.
+
+   Its software writes every result of a run to a file — "Fixed Length
+   (separator |)" or "CSV Format (separator ;)" — and that sidesteps the whole
+   serial problem. A COM port carries one program at each end, so the analyser
+   software and this one cannot both hold it; a folder can be read by anything,
+   needs no cable, no second port and no driver, and keeps working when
+   somebody reboots the analyser PC.
+
+   Both options are the same 24 fields in the same order, and only the
+   separator differs, so both are read here. From the manufacturer's own
+   specification:
+
+      1 code            7 notes            13 2nd unit        19 2nd flags
+      2 surname         8 analysis name    14 factor          20 test type
+      3 name            9 analysis code    15 RESULT          21 urine 24h
+      4 group          10 method           16 result flags    22 repetition
+      5 date           11 UNIT             17 2nd result flag 23 MIN
+      6 time           12 2nd unit flag    18 2nd result      24 MAX
+
+   Three things about that layout are easy to get wrong and are worth stating,
+   because each would produce a plausible wrong number rather than an error:
+
+   THE RESULT IS IN THE FIRST UNIT, not the second. Field 15 is the reading in
+   field 11; field 14 is the factor that would convert it to field 13, and
+   field 18 — the converted value — is usually 0 because the analyser does not
+   fill it in. A reader that took field 18 would report every result as zero.
+   An HDL of 69.24 mg/dL has a factor of 0.0259, which is 1.79 mmol/L; both
+   describe the same sample and only one of them is what was measured.
+
+   THE MINIMUM AND MAXIMUM ARE IN THAT SAME FIRST UNIT, so they belong with the
+   reading and are carried as the analyser's own reference range. This matters
+   more here than anywhere else: the export has no date of birth, so this
+   laboratory's age-banded intervals cannot be applied, and the analyser's own
+   range is the only one there is.
+
+   ONE LINE IS ONE RESULT, not one sample. A panel of twelve tests is twelve
+   consecutive lines carrying the same patient code and the same timestamp, and
+   a file holds a whole morning's work. They are grouped back into one message
+   per sample, or a report would be printed for every individual analyte.
+   ========================================================================= */
+
+/** The manufacturer's field order, zero-based. */
+const BT_EXPORT = {
+  code: 0, surname: 1, name: 2, group: 3, date: 4, time: 5, notes: 6,
+  analysisName: 7, analysisCode: 8, method: 9, unit: 10,
+  secondUnitFlag: 11, secondUnit: 12, factor: 13, result: 14, resultFlags: 15,
+  secondResultFlag: 16, secondResult: 17, secondResultFlags: 18,
+  testType: 19, urine24h: 20, repetition: 21, min: 22, max: 23,
+} as const;
+
+const BT_EXPORT_FIELDS = 24;
+
+/** Which character separates the fields on this line, if either does. */
+function bt1500ExportSeparator(line: string): '|' | ';' | null {
+  if (line.split('|').length === BT_EXPORT_FIELDS) return '|';
+  if (line.split(';').length === BT_EXPORT_FIELDS) return ';';
+  return null;
+}
+
+/** "20261120" and "11:43:35" as one timestamp. */
+function bt1500ExportTime(date: string, time: string): string | null {
+  const d = /^(\d{4})(\d{2})(\d{2})$/.exec(date.trim());
+  if (!d) return null;
+  const t = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(time.trim());
+  const hh = t ? t[1].padStart(2, '0') : '00';
+  const mm = t ? t[2] : '00';
+  const ss = t && t[3] ? t[3] : '00';
+  return `${d[1]}-${d[2]}-${d[3]} ${hh}:${mm}:${ss}`;
+}
+
+/**
+ * Every sample in a BT1500 export file.
+ *
+ * Lines that are not 24 fields are skipped rather than guessed at — a trailing
+ * blank line, a header somebody added, or a file that is not this format at
+ * all. A file in which nothing parses returns nothing, and the caller keeps
+ * the text whole so somebody can look at what actually arrived.
+ */
+export function parseBt1500Export(text: string): AnalyserMessage[] {
+  const source = String(text ?? '');
+  if (!source.trim()) return [];
+
+  const bySample = new Map<string, AnalyserMessage>();
+  const rawLines = new Map<string, string[]>();
+  const order: string[] = [];
+
+  for (const line of source.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const separator = bt1500ExportSeparator(line);
+    if (!separator) continue;
+    const field = line.split(separator).map(part => part.trim());
+
+    const code = field[BT_EXPORT.analysisCode] || field[BT_EXPORT.analysisName];
+    const value = field[BT_EXPORT.result];
+    if (!code || !value) continue;
+
+    const sampleId = field[BT_EXPORT.code];
+    const runAt = bt1500ExportTime(field[BT_EXPORT.date], field[BT_EXPORT.time]);
+    // Same patient, same moment: one sample, however many lines it took. The
+    // timestamp is part of the key, so the same patient run twice in a morning
+    // is two samples rather than one with the results of both.
+    const key = `${sampleId}|${field[BT_EXPORT.date]}|${field[BT_EXPORT.time]}`;
+    let message = bySample.get(key);
+    if (!message) {
+      message = {
+        sampleId: sampleId || null,
+        lotNumber: null,
+        instrument: 'BT1500',
+        runAt,
+        results: [],
+        // The export says nothing about a control. The link's own sample
+        // identifier patterns decide, as they do for any other analyser.
+        controlHint: null,
+        raw: '',
+      };
+      bySample.set(key, message);
+      order.push(key);
+    }
+    // The record holds the lines this sample was actually built from, not a
+    // reconstruction of them.
+    const kept = rawLines.get(key);
+    if (kept) kept.push(line); else rawLines.set(key, [line]);
+
+    /*
+     * The analyser's own reference interval, in the unit the result is in.
+     * Carried only when it says something: a run of zeros is the analyser
+     * declining to state one, not an interval from nothing to nothing.
+     */
+    const low = field[BT_EXPORT.min];
+    const high = field[BT_EXPORT.max];
+    const hasRange = (Number(low) || 0) !== 0 || (Number(high) || 0) !== 0;
+
+    message.results.push({
+      code,
+      value,
+      unit: field[BT_EXPORT.unit] || null,
+      // "+" above, "-" below, and the analyser's own marks kept as sent.
+      flag: field[BT_EXPORT.resultFlags] || null,
+      completedAt: runAt,
+      referenceRange: hasRange ? `${low} to ${high}` : null,
+    });
+  }
+
+  for (const key of order) {
+    const message = bySample.get(key);
+    if (message) message.raw = (rawLines.get(key) ?? []).join('\n');
+  }
+  return order.map(key => bySample.get(key)).filter((m): m is AnalyserMessage => Boolean(m));
+}
+
+/** Does this text look like a BT1500 export file? */
+export function looksLikeBt1500Export(text: string): boolean {
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const separator = bt1500ExportSeparator(line);
+    if (!separator) return false;
+    // A date in field 5 is what tells this apart from any other delimited text
+    // that happens to have twenty-four columns.
+    const field = line.split(separator).map(p => p.trim());
+    return /^\d{8}$/.test(field[BT_EXPORT.date]) && Boolean(field[BT_EXPORT.analysisCode] || field[BT_EXPORT.analysisName]);
+  }
+  return false;
+}
+
 export function parseFor(protocol: string, text: string): AnalyserMessage[] {
   const kind = (!protocol || protocol === 'auto') ? (detectProtocol(text) ?? 'astm') : protocol;
   if (kind === 'hl7') return parseHl7(text);
+  if (kind === 'bt1500_file') return parseBt1500Export(text);
   if (kind === 'bt1500') return parseBt1500(text);
   if (kind === 'delimited') return parseDelimited(text);
   return parseAstm(text);
@@ -1665,6 +1841,15 @@ export function splitTransmissions(
    * no record type to look for and no guessing. Anything after the last EOT is
    * a report still arriving, so it is held back.
    */
+  /*
+   * An export file is taken whole. Every line is a complete record, the file
+   * holds many samples, and the parser groups them — so there is nothing to
+   * hold back waiting for a terminator that this format does not have.
+   */
+  if (resolved === 'bt1500_file') {
+    return options.final ? { complete: [text], remainder: '' } : { complete: [], remainder: text };
+  }
+
   if (resolved === 'bt1500') {
     const parts = text.split('\x04');
     const tail = parts.pop() ?? '';

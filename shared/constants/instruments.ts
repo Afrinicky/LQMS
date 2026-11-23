@@ -213,7 +213,7 @@ export function linkForwards(role?: string | null, forwardEnabled?: unknown): bo
 /* ============================================================================
    What it says on the wire
    ========================================================================= */
-export const LINK_PROTOCOLS = ['astm', 'hl7', 'bt1500', 'delimited', 'auto'] as const;
+export const LINK_PROTOCOLS = ['astm', 'hl7', 'bt1500', 'bt1500_file', 'delimited', 'auto'] as const;
 export type LinkProtocol = (typeof LINK_PROTOCOLS)[number];
 
 /*
@@ -231,6 +231,7 @@ export const LINK_PROTOCOL_LABELS: Record<LinkProtocol, string> = {
   astm: 'ASTM E1381/E1394 — framed records with ENQ/ACK',
   hl7: 'HL7 v2 ORU^R01 over MLLP',
   bt1500: 'Fixed-width ASCII, host-polled (Biotecnica BT1500)',
+  bt1500_file: 'Delimited export file, 24 fields (Biotecnica BT1500)',
   delimited: 'Delimited text — one result per line',
   auto: 'Detect automatically from the first message',
 };
@@ -245,6 +246,13 @@ export const LINK_PROTOCOL_HINTS: Record<LinkProtocol, string> = {
     + 'once they are validated on the analyser, so set "All results must be sent automatically (without '
     + 'validate)" under Utility, Setup Analyzer, Serial — otherwise nothing arrives until somebody presses '
     + 'Accept on the machine.',
+  bt1500_file:
+    'The file the BT1500\u2019s own software writes, and the better way to take results from it. In the analyser '
+    + 'software open the patients archive, press Export Data, and choose either "Fixed Length (separator |)" or '
+    + '"CSV Format (separator ;)" \u2014 both are the same twenty-four fields and {PRODUCT} reads either. Point this '
+    + 'link at the folder those files are saved in and set how it is reached to a watched folder. No cable, no '
+    + 'serial port and nothing to install: the analyser software keeps the port it already uses, and a folder can '
+    + 'be read by anything.',
   delimited: 'A fallback for an analyser with a simple text output. The layout is mapped by hand.',
   auto:
     'For an analyser whose protocol nobody has written down. The first message is read for its shape — ASTM records, '
@@ -831,9 +839,11 @@ const CHEMISTRY_BT1500: Record<string, string> = {
   ALP: 'ALP', ALKP: 'ALP', GGT: 'Gamma GT',
   AMY: 'Amylase', AMYL: 'Amylase', LIP: 'Lipase', LDH: 'LDH',
   CK: 'CK', CPK: 'CK', CKMB: 'CK-MB',
-  CHO: 'Total cholesterol', CHOL: 'Total cholesterol',
-  TRI: 'Triglycerides', TRIG: 'Triglycerides', TG: 'Triglycerides',
-  HDL: 'HDL cholesterol', LDL: 'LDL cholesterol', VLDL: 'VLDL cholesterol',
+  CHO: 'Total cholesterol', CHOL: 'Total cholesterol', TCHO: 'Total cholesterol',
+  TRI: 'Triglycerides', TRIG: 'Triglycerides', TG: 'Triglycerides', TRG: 'Triglycerides',
+  HDL: 'HDL cholesterol', LDL: 'LDL cholesterol', LDLC: 'LDL cholesterol', VLDL: 'VLDL cholesterol',
+  // Written out by the export as a calculated result, test type "R".
+  IBIL: 'Indirect bilirubin',
   CA: 'Calcium', MG: 'Magnesium', PHO: 'Phosphate', PHOS: 'Phosphate',
   FE: 'Iron', IRON: 'Iron', UIBC: 'UIBC', TIBC: 'TIBC',
   NA: 'Sodium', K: 'Potassium', CL: 'Chloride',
@@ -949,7 +959,10 @@ export const INSTRUMENT_PROFILES: InstrumentProfile[] = [
       + '8 data bits, no parity, 1 stop bit, hardware handshake. Two settings on the analyser matter: under '
       + 'Utility, RS232 a result is only offered once accepted, and under Utility, Setup Analyzer, Serial the '
       + 'option "All results must be sent automatically (without validate)" removes that step. A control run is '
-      + 'recognised by its sample identifier, as the standard report carries no control field.',
+      + 'recognised by its sample identifier, as the standard report carries no control field. '
+      + 'The export file is the simpler route: the analyser software can write every result to a folder, which '
+      + 'needs no cable and no serial port, and cannot be blocked by the software already holding one. Set what '
+      + 'it speaks to the export file and point the link at that folder.',
   },
   {
     key: 'mindray_bs380', label: 'Mindray BS-380 / BS-240',
