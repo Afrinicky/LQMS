@@ -54,6 +54,19 @@ export interface AstmResult {
    * then the only range anybody has.
    */
   referenceRange?: string | null;
+  /**
+   * A second unit the analyser says this reading can be expressed in, and the
+   * number to multiply by to get there.
+   *
+   * Only an analyser that states both is believed. Creatinine in mg/dL and in
+   * umol/L measure different kinds of thing, so no general rule can convert
+   * between them — it needs the molar mass, and a wrong one gives a number
+   * that looks entirely reasonable. The BT1500 publishes the factor it uses
+   * (88.4 for creatinine, 0.1665 for urea), which is the analyser's own
+   * arithmetic rather than anybody's guess.
+   */
+  altUnit?: string | null;
+  altFactor?: number | null;
 }
 
 export interface AnalyserMessage {
@@ -1763,6 +1776,16 @@ export function parseBt1500Export(text: string): AnalyserMessage[] {
     const high = field[BT_EXPORT.max];
     const hasRange = (Number(low) || 0) !== 0 || (Number(high) || 0) !== 0;
 
+    /*
+     * The analyser's own second unit and the factor that reaches it. Kept
+     * only when both are stated and the factor is a real multiplier, because
+     * a factor of zero — which is what the file carries when there is no
+     * second unit — would turn every reading into nothing.
+     */
+    const altUnit = field[BT_EXPORT.secondUnit] || null;
+    const altFactor = Number(field[BT_EXPORT.factor]);
+    const hasAlt = Boolean(altUnit) && Number.isFinite(altFactor) && altFactor !== 0;
+
     message.results.push({
       code,
       value,
@@ -1771,6 +1794,7 @@ export function parseBt1500Export(text: string): AnalyserMessage[] {
       flag: field[BT_EXPORT.resultFlags] || null,
       completedAt: runAt,
       referenceRange: hasRange ? `${low} to ${high}` : null,
+      ...(hasAlt ? { altUnit, altFactor } : {}),
     });
   }
 
@@ -1779,6 +1803,23 @@ export function parseBt1500Export(text: string): AnalyserMessage[] {
     if (message) message.raw = (rawLines.get(key) ?? []).join('\n');
   }
   return order.map(key => bySample.get(key)).filter((m): m is AnalyserMessage => Boolean(m));
+}
+
+/**
+ * Every 24-field line of an export file, already split.
+ *
+ * Shared so that whatever needs the patient's name reads it out of the same
+ * columns the results were read from, rather than counting separators again.
+ */
+export function bt1500ExportFields(text: string): string[][] {
+  const out: string[][] = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const separator = bt1500ExportSeparator(line);
+    if (!separator) continue;
+    out.push(line.split(separator).map(part => part.trim()));
+  }
+  return out;
 }
 
 /** Does this text look like a BT1500 export file? */

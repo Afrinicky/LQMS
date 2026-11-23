@@ -42,6 +42,10 @@ export interface IntakeValue {
   referenceRange?: string | null;
   /** The transmitted range of a reading since rescaled, kept for the record only. */
   referenceRangeOriginal?: string | null;
+  /** A second unit the analyser states this reading can be expressed in. */
+  altUnit?: string | null;
+  /** What to multiply the reading by to reach `altUnit`, as the analyser states it. */
+  altFactor?: number | null;
 }
 
 export interface TransmissionIntake {

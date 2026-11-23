@@ -22,6 +22,7 @@ import {
 } from '../../../shared/constants/resultFiller.js';
 import { mapAnalyte } from '../../../shared/constants/instruments.js';
 import { demographicsOf, type Demographics } from './demographics.js';
+import { classifyToken, sameIdentity, sameName } from '../../../shared/constants/identity.js';
 
 type DB = any;
 
@@ -36,6 +37,10 @@ export interface Reading {
   flag: string | null;
   /** The reference range the analyser transmitted, verbatim, where it sent one. */
   referenceRange?: string | null;
+  /** A second unit the analyser states this reading may be expressed in. */
+  altUnit?: string | null;
+  /** The analyser's own factor for reaching `altUnit`. */
+  altFactor?: number | null;
 }
 
 export interface Transmission {
@@ -107,6 +112,12 @@ export function readingsOf(row: any): Reading[] {
         // What the analyser said the range was. Used only where this
         // laboratory cannot apply one of its own — see the report.
         referenceRange: value?.referenceRange ? String(value.referenceRange) : null,
+        // A second unit the analyser states this reading may be expressed in,
+        // and its own factor for reaching it. This is what allows a reading in
+        // mg/dL to be filled into a field asking for umol/L: the conversion
+        // needs a molar mass, and the machine publishes the one it used.
+        altUnit: value?.altUnit ? String(value.altUnit) : null,
+        altFactor: Number.isFinite(Number(value?.altFactor)) ? Number(value.altFactor) : null,
       } as Reading;
     })
     .filter((r): r is Reading => Boolean(r));
@@ -237,7 +248,7 @@ export function seenOutsideWindow(db: DB, identifier: string, normaliser: Identi
  *
  * Compared by SHAPE rather than by value: `AAJ7447` and `AAJ7448` are two
  * numbers of one kind and disagreeing about which is a real contradiction;
- * `AAJ7447` and `UW-A11-AAB2287` are a laboratory number and a folder number,
+ * `AAJ7447` and `UW-A11-AAB1109` are a laboratory number and a folder number,
  * and their disagreeing means nothing at all.
  */
 export function sameIdentifierShape(a: string, b: string): boolean {
@@ -260,6 +271,14 @@ function identifierOf(transmission: Transmission): string {
   return String((transmission.matchedField === 'lot' ? transmission.lotNumber : transmission.sampleId) ?? '');
 }
 
+/** One independent fact that agrees, or fails to, between form and analyser. */
+export interface Marker {
+  kind: 'identifier' | 'barcode' | 'name';
+  form: string;
+  analyser: string;
+  agreement: 'exact' | 'core' | 'partial' | 'different';
+}
+
 export interface Verdict {
   status: VerifyStatus;
   /** One line a person can act on. The screens show this and nothing else. */
@@ -271,6 +290,66 @@ export interface Verdict {
   formIdentifier: string;
   recordIdentifier: string | null;
   agreement: IdentifierAgreement | null;
+  /**
+   * The independent facts that agree between the form and the transmission.
+   *
+   * One is a match; two is a check. A laboratory number, a barcode and a name
+   * are three different things, and a sample is confidently the right one when
+   * two of them say so. Where only one exists — an analyser given nothing but
+   * a bench number — that is the data's limit, not a reason to refuse, and it
+   * is said rather than hidden.
+   */
+  markers: Marker[];
+  corroborated: boolean;
+}
+
+/**
+ * What agrees between this form and this transmission, besides the number the
+ * match was made on.
+ *
+ * Every value the page showed is read for its own shape rather than for the
+ * label it arrived under, because no two analysers in a laboratory put the
+ * barcode, the patient number and the name in the same boxes. A value that
+ * looks like a reading is never a marker; a name is compared only with a name.
+ */
+export function corroborate(form: string[], transmission: Transmission): Marker[] {
+  const markers: Marker[] = [];
+  const seen = new Set<string>();
+
+  const sent: Array<{ kind: Marker['kind']; value: string }> = [];
+  const pushSent = (kind: Marker['kind'], value: unknown) => {
+    const text = String(value ?? '').trim();
+    if (text) sent.push({ kind, value: text });
+  };
+  pushSent('identifier', transmission.sampleId);
+  pushSent('identifier', transmission.demographics.patientId);
+  pushSent('name', transmission.demographics.patientName);
+
+  for (const raw of form) {
+    const value = String(raw ?? '').trim();
+    if (!value) continue;
+    const token = classifyToken(value);
+    if (token.kind === 'measurement' || token.kind === 'unknown') continue;
+
+    for (const candidate of sent) {
+      // A name is corroborated by a name, and a number by a number.
+      const isName = token.kind === 'name';
+      if (isName !== (candidate.kind === 'name')) continue;
+
+      const agreement = isName
+        ? (sameName(value, candidate.value) ? 'exact' : 'different')
+        : sameIdentity(value, candidate.value);
+      if (agreement === 'different') continue;
+
+      const kind: Marker['kind'] = isName ? 'name' : (token.kind === 'barcode' ? 'barcode' : 'identifier');
+      const key = `${kind}:${value.toUpperCase()}:${candidate.value.toUpperCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      markers.push({ kind, form: value, analyser: candidate.value, agreement: agreement as Marker['agreement'] });
+      break;
+    }
+  }
+  return markers;
 }
 
 /**
@@ -284,11 +363,21 @@ export interface Verdict {
 export function verifyIdentifier(db: DB, options: LookupOptions & {
   /** A second identifier the form carries, checked against the transmission. */
   patientIdentifier?: string | null;
+  /**
+   * Everything else the page showed, whatever box it came out of.
+   *
+   * Analysers disagree about which field holds the barcode, which holds the
+   * patient number and which holds the name, so these are not trusted by the
+   * label they arrived under — each is read for what it looks like and used
+   * as the kind of marker it actually is.
+   */
+  otherValues?: string[];
 }): Verdict {
   const formIdentifier = String(options.identifier ?? '').trim();
   const base: Verdict = {
     status: 'no_identifier', summary: '', transmissions: [], warnings: [],
     formIdentifier, recordIdentifier: null, agreement: null,
+    markers: [], corroborated: false,
   };
 
   if (!formIdentifier) {
@@ -307,7 +396,7 @@ export function verifyIdentifier(db: DB, options: LookupOptions & {
     return { ...base, status: 'not_found', summary: `SECHLIMS holds no analyser transmission for ${formIdentifier}.` };
   }
 
-  const agreed = matches.filter(m => m.agreement === 'exact' || m.agreement === 'normalised');
+  const agreed = matches.filter(m => m.agreement === 'exact' || m.agreement === 'normalised' || m.agreement === 'core');
   const near = matches.filter(m => m.agreement === 'partial');
   const warnings: string[] = [];
 
@@ -334,13 +423,16 @@ export function verifyIdentifier(db: DB, options: LookupOptions & {
   if (chosen.agreement === 'normalised') {
     warnings.push(`Matched as the same identifier after ignoring spacing and punctuation: form ${formIdentifier}, analyser ${identifierOf(chosen)}.`);
   }
+  if (chosen.agreement === 'core') {
+    warnings.push(`The form writes this patient number in full (${formIdentifier}) and the analyser was given the short form (${identifierOf(chosen)}). They identify the same patient.`);
+  }
 
   /*
    * The patient identifier beside the sample: corroboration, contradiction, or
    * neither.
    *
    * A hospital rarely gives its analysers the same patient number its LIS
-   * shows. Here the form prints a folder number — UW-A11-AAB2287 — while the
+   * shows. Here the form prints a folder number — UW-A11-AAB1109 — while the
    * analyser was given AAJ7447, and both are correct for the same person. So a
    * mismatch cannot mean "wrong patient" on its own, or the filler would refuse
    * every sample in the building.
@@ -379,18 +471,41 @@ export function verifyIdentifier(db: DB, options: LookupOptions & {
     warnings.push('The middleware marked this message as having failed validation. Check it in the Message Explorer before relying on it.');
   }
 
+  /*
+   * The second opinion.
+   *
+   * The sample matched, which is one fact. A barcode, a patient number and a
+   * name that also agree are separate facts, and two of them agreeing is what
+   * makes this the right sample rather than a number that happened to fit.
+   * Where the analyser was given only one of the three there is no second
+   * opinion to be had; that is said plainly instead of being passed over.
+   */
+  const markers = corroborate([formIdentifier, formPatient, ...(options.otherValues ?? [])], chosen);
+  const corroborated = markers.length >= 2;
+  if (!corroborated) {
+    const only = markers[0];
+    warnings.push(only
+      ? `Only one marker could be checked (${only.kind === 'name' ? 'the name' : only.form}). The analyser carries nothing else this form also shows, so confirm the patient before saving.`
+      : 'Nothing besides the sample number could be checked against this form. Confirm the patient before saving.');
+  }
+
   if (chosen.priorFills > 0) {
     return {
       ...base, status: 'already_entered', transmissions: agreed, agreement: chosen.agreement, recordIdentifier: identifierOf(chosen),
+      markers, corroborated,
       warnings,
       summary: `These results were already filled into a form${chosen.lastFilledBy ? ` by ${chosen.lastFilledBy}` : ''}${chosen.lastFilledAt ? ` on ${String(chosen.lastFilledAt).slice(0, 16).replace('T', ' ')}` : ''}. Filling again is allowed, but confirm this is not a duplicate entry.`,
     };
   }
 
+  const checked = markers.length > 1
+    ? ` Checked on ${markers.length} markers: ${markers.map(m => (m.kind === 'name' ? 'name' : m.form)).join(', ')}.`
+    : '';
   return {
     ...base, status: 'verified', transmissions: agreed, agreement: chosen.agreement, recordIdentifier: identifierOf(chosen),
+    markers, corroborated,
     warnings,
-    summary: `${identifierOf(chosen)} verified against the transmission received ${String(chosen.receivedAt).slice(0, 16).replace('T', ' ')}${chosen.linkName ? ` from ${chosen.linkName}` : ''}. ${chosen.readings.length} parameter(s) available.`,
+    summary: `${identifierOf(chosen)} verified against the transmission received ${String(chosen.receivedAt).slice(0, 16).replace('T', ' ')}${chosen.linkName ? ` from ${chosen.linkName}` : ''}. ${chosen.readings.length} parameter(s) available.${checked}`,
   };
 }
 

@@ -18,6 +18,7 @@ import {
   type DetectedField, type DetectedIdentifier, type FieldAssignment,
 } from '../../../shared/constants/formIntelligence.js';
 import { applyFieldTransform, codeKey } from '../../../shared/constants/resultFiller.js';
+import { mayFill, needsUnitConfirmation, reconcileUnit, type UnitReconciliation } from '../../../shared/constants/unitReconcile.js';
 import type { FieldRow } from './adapters.js';
 import type { Reading, Transmission } from './pending.js';
 
@@ -93,8 +94,28 @@ export interface PlanOptions {
   threshold?: number;
 }
 
+export type PlannedAssignment = FieldAssignment & {
+  required: boolean;
+  mapped: boolean;
+  /** Whether this reading may go in this box, in the unit the box asks for. */
+  units: UnitReconciliation;
+};
+
 export interface DetectedPlan {
-  assignments: Array<FieldAssignment & { required: boolean; mapped: boolean }>;
+  assignments: PlannedAssignment[];
+  /**
+   * Boxes a reading was found for and deliberately NOT filled, because the
+   * unit the form states contradicts the unit the analyser sent. Each carries
+   * its reason; the form's unit or the mapping is what has to change.
+   */
+  unitReview: PlannedAssignment[];
+  /**
+   * Boxes that were filled although nothing stated a unit on one side or the
+   * other. Filled, because a form naming no unit is the ordinary case and
+   * withholding them all would stop the tool being used — but named, so the
+   * person confirming is told what went in unchecked.
+   */
+  unitUnverified: PlannedAssignment[];
   /** Readings the form has no box for. Reported, never dropped silently. */
   unmatched: Array<{ code: string; analyte: string; value: string; unit: string | null }>;
   /** Boxes the transmission carries nothing for. */
@@ -113,7 +134,7 @@ export interface DetectedPlan {
  * person to confirm or to map properly.
  */
 export function planFromScan(transmission: Transmission, detected: DetectedField[], options: PlanOptions): DetectedPlan {
-  const assignments: DetectedPlan['assignments'] = [];
+  const assignments: PlannedAssignment[] = [];
   const takenFields = new Set<number>();
   const takenCodes = new Set<string>();
 
@@ -141,20 +162,34 @@ export function planFromScan(transmission: Transmission, detected: DetectedField
       factor: mapping.factor, offsetValue: mapping.offset_value, decimals: mapping.decimals,
       valueMap: safeJson<Record<string, string> | null>(mapping.value_map, null),
     });
+    /*
+     * An administrator's own mapping may already carry a factor, and where it
+     * does it has settled the arithmetic. The unit check then confirms what
+     * the transform produced rather than converting a second time.
+     */
+    const transformedUnit = mapping.unit ?? reading.unit;
+    const units = reconcileUnit({
+      value: transformed.value,
+      readingUnit: transformedUnit,
+      fieldUnit: target.unit,
+      declaredUnit: reading.altUnit,
+      declaredFactor: reading.altFactor,
+    });
     assignments.push({
       index: target.index,
       sourceCode: reading.code,
       analyte: mapping.analyte || reading.analyte,
       fieldLabel: target.label,
-      value: transformed.value,
+      value: units.value,
       receivedValue: reading.value,
-      unit: mapping.unit ?? reading.unit,
+      unit: units.fieldUnit ?? transformedUnit,
       flag: reading.flag,
       score: 100,
       how: 'mapped by hand for this form',
-      note: transformed.note,
+      note: [transformed.note, units.verdict === 'same' ? null : units.note].filter(Boolean).join(' ') || transformed.note,
       required: Number(mapping.is_required) === 1,
       mapped: true,
+      units,
     });
     takenFields.add(target.index);
     takenCodes.add(codeKey(reading.code));
@@ -169,15 +204,51 @@ export function planFromScan(transmission: Transmission, detected: DetectedField
   });
 
   for (const assignment of matched.assignments) {
-    assignments.push({ ...assignment, required: false, mapped: false });
+    const reading = findReading(transmission.readings, assignment.sourceCode);
+    const field = remainingFields.find(f => f.index === assignment.index);
+    const units = reconcileUnit({
+      value: assignment.value,
+      readingUnit: assignment.unit ?? reading?.unit,
+      fieldUnit: field?.unit,
+      declaredUnit: reading?.altUnit,
+      declaredFactor: reading?.altFactor,
+    });
+    assignments.push({
+      ...assignment,
+      value: units.value,
+      unit: units.fieldUnit ?? assignment.unit,
+      note: [assignment.note, units.verdict === 'same' ? null : units.note].filter(Boolean).join(' ') || assignment.note,
+      required: false,
+      mapped: false,
+      units,
+    });
     takenFields.add(assignment.index);
     takenCodes.add(codeKey(assignment.sourceCode));
   }
 
   assignments.sort((a, b) => a.index - b.index);
 
+  /*
+   * The split that matters.
+   *
+   * A box whose stated unit CONTRADICTS the reading's is not offered at all.
+   * It is held back with its reason, because the alternative — writing the
+   * number in and letting somebody notice — is how a urea in mg/dL ends up
+   * recorded as a urea in mmol/L, three times its own reference range, for a
+   * patient whose urea was normal.
+   *
+   * A box that states no unit is a different thing: there is no contradiction,
+   * only nothing to check against. Those are filled and listed, so the person
+   * confirming the fill is told which values nothing verified.
+   */
+  const fillable = assignments.filter(a => mayFill(a.units.verdict));
+  const unitReview = assignments.filter(a => !mayFill(a.units.verdict));
+  const unitUnverified = fillable.filter(a => needsUnitConfirmation(a.units.verdict));
+
   return {
-    assignments,
+    assignments: fillable,
+    unitReview,
+    unitUnverified,
     unmatched: transmission.readings
       .filter(reading => !takenCodes.has(codeKey(reading.code)) && String(reading.value ?? '').trim())
       .map(reading => ({ code: reading.code, analyte: reading.analyte, value: reading.value, unit: reading.unit })),

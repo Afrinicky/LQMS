@@ -1715,6 +1715,12 @@ class Link {
           // reading and the report may print it where the laboratory has none
           // that fits the patient.
           ...(result.referenceRange ? { referenceRange: result.referenceRange } : {}),
+          // The analyser's own second unit and factor, where it published them.
+          // This is what lets a reading in mg/dL be filled into a form asking
+          // for umol/L without anybody guessing at a molar mass.
+          ...(result.altUnit && result.altFactor
+            ? { altUnit: result.altUnit, altFactor: result.altFactor }
+            : {}),
           ...(outcome && !outcome.ok && result.unit
             ? { unitNote: `Kept in ${result.unit}: ${outcome.note}` }
             : {}),

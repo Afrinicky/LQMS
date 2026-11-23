@@ -111,10 +111,29 @@ function createWindow() {
   });
   window.on('closed', () => { window = null; });
 
-  // A link to somewhere else opens in the real browser, not in this window.
+  /*
+   * A link to somewhere else opens in the real browser. The application's own
+   * windows do not.
+   *
+   * "Anything that is not our base URL is external" was wrong, and it broke
+   * printing. A printable report is opened as an EMPTY window that the page
+   * then writes the report into — `window.open('', '_blank')`, which the
+   * browser reports as `about:blank` — and a downloaded file is opened from a
+   * `blob:` URL. Neither starts with the base URL, so both were handed to
+   * Windows as if they were web addresses. Windows has nothing registered for
+   * `about:blank` or `blob:`, so it answered that there is no application
+   * associated with the link, and the report never appeared. It depended on
+   * the machine, which is why it worked for some people and not others.
+   *
+   * These three schemes are the application's own content and are opened as
+   * application windows. Only a real http(s) address somewhere else is handed
+   * to the browser.
+   */
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url.startsWith(baseUrl)) { void shell.openExternal(url); return { action: 'deny' }; }
-    return { action: 'allow' };
+    const own = url === 'about:blank' || url.startsWith('blob:') || url.startsWith('data:');
+    if (own || url.startsWith(baseUrl)) return { action: 'allow' };
+    void shell.openExternal(url);
+    return { action: 'deny' };
   });
 }
 

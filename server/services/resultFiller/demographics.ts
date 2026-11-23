@@ -15,7 +15,8 @@
  * Where a field is absent it stays absent. Inventing a name, or carrying one
  * over from the previous sample, would be far worse than printing nothing.
  */
-import { readRecords } from '../instrumentBridge/protocols.js';
+import { readRecords, bt1500ExportFields, looksLikeBt1500Export } from '../instrumentBridge/protocols.js';
+import { classifyToken } from '../../../shared/constants/identity.js';
 
 export interface Demographics {
   patientId: string | null;
@@ -90,6 +91,36 @@ export function demographicsOf(raw: string | null | undefined, runAt?: string | 
   if (!text.trim()) return { ...EMPTY_DEMOGRAPHICS };
 
   const out: Demographics = { ...EMPTY_DEMOGRAPHICS, comments: [] };
+
+  /*
+   * The BT1500's export file names the patient on every line and in no
+   * protocol's record format at all — it is a delimited file, not an ASTM
+   * session, so the loop below finds no P record and used to return a row of
+   * dashes. The analyser WAS told who the sample belonged to; the report
+   * simply never read it.
+   *
+   * Field 1 is the identifier, field 2 the surname and field 3 the given name.
+   * Whoever is at the analyser sometimes types a name into the identifier box,
+   * so it is accepted as an identifier only if it looks like one.
+   */
+  if (looksLikeBt1500Export(text)) {
+    for (const field of bt1500ExportFields(text)) {
+      const code = (field[0] ?? '').trim();
+      const surname = (field[1] ?? '').trim();
+      const given = (field[2] ?? '').trim();
+      if (!out.patientId && code && classifyToken(code).kind !== 'name') out.patientId = code;
+      if (!out.patientName) {
+        const name = [given, surname].filter(Boolean).join(' ').trim();
+        if (name) out.patientName = name;
+        // The identifier box holding a name is the only name there is.
+        else if (code && classifyToken(code).kind === 'name') out.patientName = code;
+      }
+      if (out.patientId && out.patientName) break;
+    }
+    out.age = ageAt(out.birthDate, runAt ?? null);
+    return out;
+  }
+
   let records: string[] = [];
   try { records = readRecords(text, { final: true }).records.map(r => r.text); } catch { records = []; }
   if (!records.length) records = text.split(/[\r\n]+/).map(line => line.trim()).filter(Boolean);
