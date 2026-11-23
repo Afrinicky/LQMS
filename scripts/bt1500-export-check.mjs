@@ -45,6 +45,7 @@ import {
   detectProtocol, parseFor, splitTransmissions, splitReferenceRange,
 } from '../server/services/instrumentBridge/protocols.ts';
 import { mapAnalyte, LINK_PROTOCOLS, LINK_PROTOCOL_LABELS } from '../shared/constants/instruments.ts';
+import { globFor } from '../server/services/instrumentBridge/index.ts';
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => {
@@ -200,6 +201,19 @@ check('every code in the file resolves to a name', codes.every(c => Boolean(name
 check('and only the codes that are already the standard abbreviation stay as they are',
   JSON.stringify(codes.filter(c => named(c) === c).sort()) === JSON.stringify(['ALP', 'ALT', 'AST']),
   JSON.stringify(codes.filter(c => named(c) === c).sort()));
+
+/*
+ * What the person setting the link up types into the pattern field, and what
+ * it has to mean. A bench typed "txt" and every export in the folder was
+ * passed over in silence, because read literally that is a file CALLED txt.
+ */
+console.log('\nThe file pattern, as a bench writes it');
+console.log('--------------------------------------');
+for (const [typed, means] of [
+  ['txt', '*.txt'], ['.txt', '*.txt'], ['TXT', '*.TXT'], ['csv', '*.csv'],
+  ['*.txt', '*.txt'], ['*.TXT', '*.TXT'], ['Export*.TXT', 'Export*.TXT'],
+  ['out.txt', 'out.txt'], ['Export20261123.TXT', 'Export20261123.TXT'],
+]) check(`"${typed}" means ${means}`, globFor(typed) === means, globFor(typed));
 
 console.log('\nThe two export formats are one format');
 console.log('-------------------------------------');

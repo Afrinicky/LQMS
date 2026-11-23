@@ -306,6 +306,81 @@ function json<T>(value: unknown, fallback: T): T {
   try { return (JSON.parse(value) ?? fallback) as T; } catch { return fallback; }
 }
 
+/**
+ * Where Windows actually put the files, when it did not put them where it was
+ * told.
+ *
+ * A folder under Program Files, Windows or ProgramData is protected. A 32-bit
+ * program that writes there without administrator rights and without a modern
+ * manifest is not refused — Windows quietly redirects the write into a private
+ * copy under the user's own profile, and tells the program it succeeded. Older
+ * analyser software does exactly this, which is how an export can report
+ * success onto a folder that stays empty for everybody else.
+ *
+ * Nothing is read from here. The configured folder is the configured folder,
+ * and silently reading a different one would be worse than reading nothing.
+ * But the redirected copy is named on the screen, because otherwise the only
+ * visible fact is an empty folder and the analyser insisting it exported.
+ */
+function virtualStoreTwin(dir: string): { path: string; files: number } | null {
+  if (process.platform !== 'win32') return null;
+  const m = /^[A-Za-z]:[\\/]+(Program Files \(x86\)|Program Files|Windows|ProgramData)[\\/]+(.*)$/i.exec(dir);
+  if (!m) return null;
+  const local = process.env.LOCALAPPDATA;
+  if (!local) return null;
+  const twin = path.join(local, 'VirtualStore', m[1], m[2]);
+  try {
+    if (!fs.statSync(twin).isDirectory()) return null;
+    return { path: twin, files: fs.readdirSync(twin).length };
+  } catch { return null; }
+}
+
+/** What one sweep of a watched folder found. */
+interface SweepResult {
+  /** Files read in full and ingested. */
+  read: number;
+  /** Files in the folder, of any name. */
+  files: number;
+  /** Of those, the ones the pattern accepted. */
+  matched: number;
+  /** Matched, but still being written when we looked. */
+  waiting: number;
+  /** Matched, but read on an earlier sweep. */
+  already: number;
+}
+
+/**
+ * How soon to look again at a folder that held a file still being written.
+ * Longer than the two seconds a file must hold still, so one return visit is
+ * normally enough.
+ */
+const FOLDER_SETTLE_RECHECK_MS = 2_500;
+
+/**
+ * What one part of a file pattern was meant to say.
+ *
+ * Whoever sets a link up types what the files are: "txt". Taken literally that
+ * is a filename, it matches nothing a real analyser ever writes, and the folder
+ * is swept past in silence. An extension on its own is therefore read as an
+ * extension, however it was written.
+ *
+ *   txt    .txt    *.TXT     ->  *.txt     (every file of that extension)
+ *   out.txt                  ->  out.txt   (that file)
+ *   Export*.TXT              ->  unchanged (already a glob)
+ *
+ * The rule is narrow on purpose: a part that already carries a wildcard, or a
+ * dot with something in front of it, is left exactly as typed, because someone
+ * who writes a filename means that file.
+ */
+export function globFor(part: string): string {
+  const text = part.trim();
+  if (!text) return text;
+  if (/[*?]/.test(text)) return text;
+  // ".txt" and "txt" — an extension with nothing in front of it.
+  if (/^\.?[A-Za-z0-9]+$/.test(text)) return `*.${text.replace(/^\./, '')}`;
+  return text;
+}
+
 /* ============================================================================
    One link
    ========================================================================= */
@@ -332,6 +407,8 @@ class Link {
   private folderPollTimer: NodeJS.Timeout | null = null;
   /** Files seen but not yet settled, so a half-written one is never read. */
   private settling = new Map<string, { size: number; mtimeMs: number; firstSeen: number }>();
+  /** The one pending return visit for files that were still being written. */
+  private resweepTimer: ReturnType<typeof setTimeout> | null = null;
   private tapTimer: NodeJS.Timeout | null = null;
   private tapOffset = 0;
   private tapCarry = '';
@@ -912,25 +989,40 @@ class Link {
     try {
       const found = this.sweepFolder();
       const how = watching ? '' : ` It cannot be watched for changes, so it is looked at every ${LINK_FOLDER_POLL_MS / 1000} seconds instead.`;
-      this.setState('listening', (found
-        ? `Watching ${dir}. ${found} file(s) read on starting.`
-        : `Watching ${dir}`) + how);
+      this.setState('listening', (found.read
+        ? `Watching ${dir}. ${found.read} file(s) read on starting.`
+        : `Watching ${dir}. ${this.folderSays(found)}`) + how);
     } catch (error) {
       this.setState('error', (error as Error).message, (error as Error).message);
     }
   }
 
-  /** Does this file name look like something the analyser exports? */
+  /**
+   * Does this file name look like something the analyser exports?
+   *
+   * The pattern is typed by whoever set the link up, and what they type is
+   * "txt". Read as a glob that is a filename — it matches a file CALLED txt
+   * and nothing else — so every export in the folder was silently passed over,
+   * the link sat there saying it was listening, and no result ever arrived.
+   * Nothing was broken and nothing was reported, which is the worst shape a
+   * fault can take.
+   *
+   * So a bare extension is read as one: `txt`, `.txt` and `*.txt` all mean
+   * "files ending .txt". Something with a dot in the middle of it — `out.txt`,
+   * `Export*.TXT` — is a name or a glob and keeps its exact meaning, because a
+   * person who typed a filename meant that file.
+   */
   private matchesPattern(name: string): boolean {
     const pattern = this.row.file_pattern?.trim();
     // No pattern means every file. A folder an analyser writes into usually
     // holds nothing else, and refusing files because they were not named in
     // advance loses results for a configuration nobody knew they had to fill in.
     if (!pattern) return true;
-    const parts = pattern.split(/[,;]/).map(p => p.trim()).filter(Boolean);
+    const parts = pattern.split(/[,;\s]+/).map(p => p.trim()).filter(Boolean);
     if (!parts.length) return true;
     return parts.some(part => {
-      const escaped = part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+      const glob = globFor(part);
+      const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
       return new RegExp(`^${escaped}$`, 'i').test(name);
     });
   }
@@ -945,22 +1037,27 @@ class Link {
    * because it is. Re-reading a control run is not a harmless duplicate: it
    * puts a point on a Levey-Jennings chart that never happened.
    *
-   * Returns how many files were read, for the note on the screen.
+   * Returns what the sweep saw, so the screen can say why nothing was read
+   * rather than only that nothing was.
    */
-  private sweepFolder(): number {
+  private sweepFolder(): SweepResult {
+    const none: SweepResult = { read: 0, files: 0, matched: 0, waiting: 0, already: 0 };
     const dir = this.row.watch_path?.trim();
-    if (!dir || !fs.existsSync(dir)) return 0;
+    if (!dir || !fs.existsSync(dir)) return none;
     const db = this.getDb();
 
     let names: string[] = [];
     try { names = fs.readdirSync(dir); }
     catch (error) {
       this.setState('error', `Reading ${dir}: ${(error as Error).message}`, (error as Error).message);
-      return 0;
+      return none;
     }
 
-    let read = 0;
+    let read = 0, files = 0, matched = 0, waiting = 0, already = 0;
     for (const name of names.sort()) {
+      let isFile = false;
+      try { isFile = fs.statSync(path.join(dir, name)).isFile(); } catch { /* counted below */ }
+      if (isFile) files++;
       if (!this.matchesPattern(name)) continue;
       const full = path.join(dir, name);
       let stat: fs.Stats;
@@ -968,6 +1065,7 @@ class Link {
         stat = fs.statSync(full);
         if (!stat.isFile()) continue;
       } catch { continue; }
+      matched++;
 
       // A file still being written to has its size change under us, and half a
       // transmission parses as a shorter one rather than as an error, so a file
@@ -988,10 +1086,11 @@ class Link {
       if (age < 0 || age < 2_000) {
         const before = this.settling.get(name);
         if (before && before.size === stat.size && before.mtimeMs === stat.mtimeMs) {
-          if (Date.now() - before.firstSeen < 2_000) continue;
+          if (Date.now() - before.firstSeen < 2_000) { waiting++; continue; }
           // Settled: it has not changed in the two seconds we watched it.
         } else {
           this.settling.set(name, { size: stat.size, mtimeMs: stat.mtimeMs, firstSeen: Date.now() });
+          waiting++;
           continue;
         }
       }
@@ -1002,7 +1101,7 @@ class Link {
         const seen = db.prepare(`SELECT id FROM instrument_files
             WHERE link_id = ? AND file_name = ? AND file_size = ? AND modified_at = ?`)
           .get(this.id, name, stat.size, modified);
-        if (seen) continue;
+        if (seen) { already++; continue; }
       } catch { /* without the table, fall through and read it */ }
 
       let messages = 0;
@@ -1045,7 +1144,78 @@ class Link {
         this.disposeOf(full, name);
       }
     }
-    return read;
+
+    /*
+     * Anything still settling has to be looked at again, and nothing else will
+     * do it.
+     *
+     * A file is only read once we have seen it unchanged for two seconds. The
+     * watcher gives us exactly one look, 750ms after the last write — by which
+     * time the file is a second old, so it goes on the settling list and the
+     * sweep ends. Writing has stopped, so no further event ever comes, and the
+     * poll timer only runs for folders that could not be watched at all. The
+     * result: on a folder that CAN be watched, a file dropped in was recorded
+     * as pending and then never looked at again. The link said it was
+     * listening, the folder held the results, and nothing arrived until
+     * somebody pressed Look now — which is exactly what was reported from the
+     * bench.
+     *
+     * So the sweep now schedules its own return visit whenever it left
+     * something waiting.
+     */
+    if (waiting > 0) this.sweepAgainSoon();
+    return { read, files, matched, waiting, already };
+  }
+
+  /**
+   * Why nothing was read, in the one sentence the bench needs.
+   *
+   * "Nothing new in the folder" was all this ever said, and it is the same
+   * sentence whether the folder is empty, whether the pattern excluded every
+   * file in it, or whether everything there was read yesterday. Those need
+   * three different things done about them, and the commonest by far is the
+   * pattern — a folder full of exports, a link saying it is listening, and a
+   * sentence that sends somebody to look at the analyser instead of at the one
+   * field that is wrong.
+   */
+  private folderSays(swept: SweepResult): string {
+    const pattern = this.row.file_pattern?.trim();
+    if (!swept.files) {
+      const twin = virtualStoreTwin(this.row.watch_path?.trim() ?? '');
+      if (twin?.files) {
+        return `The folder is empty, but Windows has been redirecting this program\u2019s writes: `
+          + `${twin.files} file(s) are at ${twin.path}. Point this link there, or run the analyser `
+          + `software as administrator so it writes where it is told.`;
+      }
+      return 'The folder is empty.';
+    }
+    if (!swept.matched) {
+      return pattern
+        ? `${swept.files} file(s) in the folder, none matching "${pattern}". `
+          + `Write the pattern as an extension, for instance *.TXT, or clear the field to read every file.`
+        : `${swept.files} file(s) in the folder, none of them readable.`;
+    }
+    if (swept.waiting && !swept.already) {
+      return `${swept.waiting} file(s) still being written. They are read as soon as they stop changing.`;
+    }
+    if (swept.already) {
+      return `Nothing new. ${swept.already} file(s) here were read before`
+        + (swept.waiting ? `, and ${swept.waiting} are still being written.` : '.');
+    }
+    return 'Nothing new in the folder.';
+  }
+
+  /**
+   * Look at the folder once more, shortly, because something was still being
+   * written last time. One timer, however many files are waiting.
+   */
+  private sweepAgainSoon(): void {
+    if (this.resweepTimer) return;
+    this.resweepTimer = setTimeout(() => {
+      this.resweepTimer = null;
+      try { this.sweepFolder(); } catch { /* reported by the sweep */ }
+    }, FOLDER_SETTLE_RECHECK_MS);
+    if (typeof this.resweepTimer.unref === 'function') this.resweepTimer.unref();
   }
 
   /**
@@ -1099,8 +1269,10 @@ class Link {
     };
 
     if (this.row.mode === 'file_drop') {
-      const read = this.sweepFolder();
-      return stamp(read ? `${read} new file(s) read from the folder.` : 'Nothing new in the folder.', read);
+      const swept = this.sweepFolder();
+      return stamp(swept.read
+        ? `${swept.read} new file(s) read from the folder.`
+        : this.folderSays(swept), swept.read);
     }
     if (this.row.mode === 'lhims_tap') {
       if (!this.tapFile) {
@@ -1732,6 +1904,7 @@ class Link {
     if (this.watcher) { this.watcher.close(); this.watcher = null; }
     if (this.folderPollTimer) { clearInterval(this.folderPollTimer); this.folderPollTimer = null; }
     this.settling.clear();
+    if (this.resweepTimer) { clearTimeout(this.resweepTimer); this.resweepTimer = null; }
     if (this.server) { this.server.close(); this.server = null; }
     this.setState('stopped', 'Stopped');
   }
