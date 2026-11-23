@@ -43,6 +43,7 @@ import {
   deleteSheet, deleteRoutineSchedule, monthHasEnded, signedEarly,
 } from '../services/routineSheets.js';
 import { unitScopePayload, resolveUnitScope, isCrossUnitRole } from '../services/unitScope.js';
+import { mayActOnUnit } from '../services/unitLeadership.js';
 import { sheetToHtml, sheetToWorkbook, sheetTemplateWorkbook, parseSheetWorkbook } from '../services/routineSheetRender.js';
 import { extractSheetFromFile } from '../services/routineSheetExtraction.js';
 import {
@@ -131,6 +132,44 @@ export function routineSheetRoutes() {
     // A unit supervisor holding the supervisory routine-work tier verifies their
     // own unit's sheets without needing rights over the whole module.
     return resolvePermission(req.user!.id, tierFeatureKey('supervisory'), TIER_ACTION).allowed;
+  }
+
+  /**
+   * Loading a filled blank month back in.
+   *
+   * Rewriting a month wholesale is a stronger right than filling in a cell,
+   * and it stays that way: this asks for `import`, never for the everyday
+   * right to record. What was wrong is that the right was only ever asked
+   * laboratory-wide, as `facilities_safety.environment` (or `equipment`) at
+   * Full — which no bench or unit profile carries. So the people who actually
+   * run the chart were handed a blank month to fill offline and then had no
+   * way on any screen to put it back, and nothing an administrator could set
+   * on Routine Work made the slightest difference, because Routine Work is
+   * not the register this answers to. A unit supervisor could sign the month
+   * off and amend its settled entries — strictly the larger act — and still
+   * could not load it.
+   *
+   * Three routes answer, each asking about THIS sheet:
+   *
+   *   · the granted `import` right over the owning register, as before, which
+   *     speaks for the whole laboratory;
+   *   · running the unit the sheet belongs to, or holding a unit grant that
+   *     carries `import` there — the same leadership fallback the IQC sheet,
+   *     the bench rosters and the unit programme already use. It is bounded
+   *     to that unit, needs the right to view the register at all, and can
+   *     never outrank a right withdrawn in Access Control;
+   *   · whoever may already verify this sheet, which is how the supervisory
+   *     routine-work tier reaches it — the same fallback `mayVerify` itself
+   *     carries, because signing a month off and putting its settled entries
+   *     right is more than writing them.
+   *
+   * The load itself is untouched: it still goes through `saveCells`, and
+   * amending a closed day still needs `mayVerify`.
+   */
+  function mayReachImport(req: any, sheet: any): boolean {
+    const moduleKey = SHEET_KIND_MODULE[sheet.sheet_kind as SheetKind] ?? 'facilities_safety';
+    if (mayActOnUnit(req, moduleKey, 'import', sheet.section_id ?? null)) return true;
+    return mayVerify(req, sheet);
   }
 
   function mayView(req: any, sheet: any): boolean {
@@ -301,6 +340,12 @@ export function routineSheetRoutes() {
         // person who could sign it, which is how a frozen chart is recovered.
         canReopen: mayVerify(req, sheet) && (sheet.status === 'submitted' || signedEarly(sheet)),
         canRaiseNc: resolvePermission(req.user!.id, 'nc_capa', 'create').allowed,
+        // Whether "Load a month" is offered at all. It is answered here, not
+        // worked out again on the screen from the permission map: the map
+        // carries granted rights only and knows nothing of who runs this unit,
+        // which is why the button stayed hidden from the very people entitled
+        // to it even once the server would have allowed the upload.
+        canImport: mayReachImport(req, sheet) && !payload.sheet.locked,
         tier: tierForSheet(db, sheet),
       },
     });
@@ -552,10 +597,13 @@ export function routineSheetRoutes() {
     sendWorkbook(res, workbook, `${slug(sheet.title)}_${sheet.month}_blank.xlsx`);
   });
 
-  router.post('/:id/import', numericOnly, requireResolvedPermission(moduleOfSheet, 'import'), workbookUpload.single('file'), (req, res) => {
+  router.post('/:id/import', numericOnly, workbookUpload.single('file'), (req, res) => {
     const db = getDb();
     const sheet = loadSheet(req, res);
     if (!sheet) return;
+    if (!mayReachImport(req, sheet)) {
+      return res.status(403).json({ error: 'Loading a whole month back in belongs to the people who answer for this chart \u2014 the unit\u2019s supervisor, or someone granted this register in Access Control.' });
+    }
     if (!req.file) return res.status(400).json({ error: 'No file was uploaded.' });
     try {
       const parsed = parseSheetWorkbook(db, sheet.id, req.file.buffer);

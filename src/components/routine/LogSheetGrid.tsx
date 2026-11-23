@@ -259,7 +259,8 @@ export default function LogSheetGrid({ sheetId, onChanged, hideVerification, com
           <span className={`ls-status s-${sheet.status}`} title={SHEET_STATUS_HINTS[sheet.status]}>
             {sheet.locked && <Lock size={11} />} {SHEET_STATUS_LABELS[sheet.status]}
           </span>
-          <SheetActions sheet={sheet} editable={editable} onReload={load} onProblem={setProblem}
+          <SheetActions sheet={sheet} editable={editable} mayImport={permissions?.canImport}
+            onReload={load} onProblem={setProblem}
             expanded={expanded} onToggleExpand={() => setExpanded(v => !v)} />
         </div>
       </header>
@@ -832,8 +833,10 @@ function TrendPanel({ trends }: { trends: SheetTrend[] }) {
 /* ----------------------------------------------------------------------------
    Paper in, paper out
    ------------------------------------------------------------------------- */
-function SheetActions({ sheet, editable, onReload, onProblem, expanded, onToggleExpand }: {
+function SheetActions({ sheet, editable, mayImport: mayImportProp, onReload, onProblem, expanded, onToggleExpand }: {
   sheet: LogSheetPayload['sheet']; editable: boolean;
+  /** The server's own answer on loading a month back in. */
+  mayImport?: boolean;
   onReload: () => void; onProblem: (message: string) => void;
   expanded?: boolean; onToggleExpand?: () => void;
 }) {
@@ -844,7 +847,14 @@ function SheetActions({ sheet, editable, onReload, onProblem, expanded, onToggle
   // with it rather than offering a button that comes back refused.
   const moduleKey = SHEET_KIND_MODULE[sheet.sheet_kind as SheetKind] ?? 'facilities_safety';
   const mayExport = can(moduleKey, 'export');
-  const mayImport = can(moduleKey, 'import');
+  // Loading a month back in is NOT read off the permission map. The map holds
+  // granted rights only; it cannot see that this person runs the unit the
+  // sheet belongs to, or that they may already sign the month off — both of
+  // which entitle them to the upload. Asking the map therefore hid the button
+  // from people the server would have let through, with nothing on screen to
+  // say why. The sheet payload carries the server's own answer; the map is
+  // consulted only when an older host did not send one.
+  const mayImport = mayImportProp ?? can(moduleKey, 'import');
   const [busy, setBusy] = useState<string | null>(null);
   const attachRef = useRef<HTMLInputElement>(null);
   const importRef = useRef<HTMLInputElement>(null);
@@ -877,7 +887,19 @@ function SheetActions({ sheet, editable, onReload, onProblem, expanded, onToggle
     setBusy(path);
     const body = new FormData();
     body.append('file', file);
-    try { await api(path, { method: 'POST', body }); onReload(); }
+    try {
+      const result = await api<Partial<SaveCellsOutcome>>(path, { method: 'POST', body });
+      onReload();
+      // A loaded month can be partly refused — a value that has already
+      // settled is not quietly overwritten by a spreadsheet. Saying so is the
+      // whole point: somebody who believes they loaded a reading they did not
+      // is worse off than somebody told which one did not go in.
+      if (result?.refused?.length) {
+        const first = result.refused[0];
+        onProblem(result.refused.length === 1 ? first.reason
+          : `${first.reason} (${result.refused.length - 1} other entr${result.refused.length === 2 ? 'y was' : 'ies were'} refused for the same kind of reason.)`);
+      }
+    }
     catch (e) { onProblem(errorText(e)); }
     finally { setBusy(null); }
   }
@@ -909,7 +931,7 @@ function SheetActions({ sheet, editable, onReload, onProblem, expanded, onToggle
           {mayImport && (
             <>
               <button type="button" className="pq-link" onClick={() => importRef.current?.click()}
-                title="Load a filled blank month back in. Restricted to laboratory leadership.">
+                title="Load a filled blank month back in. The unit’s supervisor, and anyone granted this register, may do it.">
                 <Upload size={12} /> Load a month
               </button>
               <input ref={importRef} type="file" hidden accept=".xlsx,.xls,.csv"
