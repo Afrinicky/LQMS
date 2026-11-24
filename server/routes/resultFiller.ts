@@ -40,6 +40,10 @@ import {
 } from '../../shared/constants/resultFiller.js';
 import { adapterFields, buildPlan, publicAdapter, seedAdapters, type AdapterRow } from '../services/resultFiller/adapters.js';
 import { transmissionById, verifyIdentifier } from '../services/resultFiller/pending.js';
+import { checkPattern, currentIdentityRules, saveIdentityRules } from '../services/identityRules.js';
+import {
+  DEFAULT_IDENTITY_RULES, IDENTITY_RULE_HINTS, IDENTITY_RULE_LABELS,
+} from '../../shared/constants/identity.js';
 import {
   aliasIndex, describeScan, orderCandidates, planFromScan, tidyDetectedFields, tidyDetectedIdentifiers,
   type IdentifierCandidate,
@@ -85,6 +89,21 @@ function oneOf<T extends readonly string[]>(value: unknown, allowed: T, fallback
  * all printed and only one of them is the one results are filed against. Both
  * become the same ordered list, and the answer says which one matched.
  */
+/**
+ * Identifiers this laboratory has actually received lately.
+ *
+ * Shown beside the pattern fields, and used to refuse a pattern that matches
+ * none of them — which is what a typo looks like, and what would otherwise
+ * silently stop every identifier being recognised.
+ */
+function recentIdentifiers(db: any): string[] {
+  try {
+    const rows = db.prepare(`SELECT DISTINCT sample_id FROM instrument_messages
+        WHERE COALESCE(sample_id, '') != '' ORDER BY id DESC LIMIT 60`).all() as any[];
+    return rows.map(row => String(row.sample_id)).filter(Boolean);
+  } catch { return []; }
+}
+
 function candidatesFrom(body: any): IdentifierCandidate[] {
   const out: IdentifierCandidate[] = [];
   const detected = tidyDetectedIdentifiers(body?.detectedIdentifiers);
@@ -548,6 +567,39 @@ export function resultFillerRoutes() {
       failures: count("SELECT COUNT(*) AS n FROM rf_fills WHERE state IN ('failed','partial') AND issued_at >= datetime('now', '-7 days')"),
       lastFillAt: (db.prepare('SELECT MAX(issued_at) AS at FROM rf_fills').get() as any)?.at ?? null,
     });
+  });
+
+  /* ==========================================================================
+     How this laboratory writes its numbers
+     --------------------------------------------------------------------------
+     A patient number is three letters and four digits here and something else
+     elsewhere, so the shapes are settings rather than assumptions. They decide
+     only what a value is RECOGNISED as; nothing is ever discarded for failing
+     to match, because the analyser was given what it was given.
+     ======================================================================== */
+  router.get('/identity-rules', requirePermission(F, 'view'), (_req, res) => {
+    res.json({
+      rules: currentIdentityRules(),
+      defaults: DEFAULT_IDENTITY_RULES,
+      labels: IDENTITY_RULE_LABELS,
+      hints: IDENTITY_RULE_HINTS,
+      // Identifiers actually received lately, so an administrator can see at a
+      // glance whether a pattern they are about to save fits their own data.
+      examples: recentIdentifiers(getDb()),
+    });
+  });
+
+  router.put('/identity-rules', requirePermission(F, 'edit'), (req, res) => {
+    const examples = recentIdentifiers(getDb());
+    const patientId = String(req.body?.patientId ?? '');
+    const barcode = String(req.body?.barcode ?? '');
+
+    const patientCheck = checkPattern(patientId, examples.filter(v => /[A-Za-z]/.test(v) && /\d/.test(v)));
+    if (!patientCheck.ok) return res.status(400).json({ error: `${IDENTITY_RULE_LABELS.patientId}: ${patientCheck.note}` });
+    const barcodeCheck = checkPattern(barcode, examples.filter(v => /^\d+$/.test(v)));
+    if (!barcodeCheck.ok) return res.status(400).json({ error: `${IDENTITY_RULE_LABELS.barcode}: ${barcodeCheck.note}` });
+
+    res.json({ rules: saveIdentityRules(getDb, { patientId, barcode }) });
   });
 
   router.get('/adapters', requirePermission(F, 'view'), (_req, res) => {

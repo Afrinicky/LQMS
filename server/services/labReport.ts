@@ -228,7 +228,9 @@ export function collectReport(db: DB, id: number): ReportData | null {
   const row = db.prepare(`${ROW_SQL} WHERE m.id = ?`).get(id) as any;
   if (!row) return null;
 
-  const demographics = demographicsOf(row.raw_message, row.instrument_run_at ?? row.received_at);
+  // Named, so a record written against a whole file still reads back the
+  // patient this report is about and no other.
+  const demographics = demographicsOf(row.raw_message, row.instrument_run_at ?? row.received_at, row.sample_id);
   const index = rangeIndex(db);
   const patient = {
     sex: demographics.sex,

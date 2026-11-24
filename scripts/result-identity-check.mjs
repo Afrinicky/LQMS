@@ -35,7 +35,12 @@ import { parseBt1500Export } from '../server/services/instrumentBridge/protocols
 import { demographicsOf } from '../server/services/resultFiller/demographics.ts';
 import { readingsOf, corroborate } from '../server/services/resultFiller/pending.ts';
 import { planFromScan } from '../server/services/resultFiller/matching.ts';
-import { classifyToken, identifierCore, sameIdentity, sameName } from '../shared/constants/identity.ts';
+import {
+  classifyToken, identifierCore, sameIdentity, sameName, looksLikePatientId, looksLikeBarcode,
+  setIdentityRules, identityRules, DEFAULT_IDENTITY_RULES,
+} from '../shared/constants/identity.ts';
+import { checkPattern } from '../server/services/identityRules.ts';
+import { demographicsOf as readPatient } from '../server/services/resultFiller/demographics.ts';
 import { reconcileUnit, mayFill, needsUnitConfirmation, settledAutomatically } from '../shared/constants/unitReconcile.ts';
 import { compareIdentifiers } from '../shared/constants/resultFiller.ts';
 
@@ -229,6 +234,130 @@ check('a factor of zero never empties a reading',
   reconcileUnit({ value: '30.7', readingUnit: 'U/L', fieldUnit: 'umol/L', declaredUnit: '', declaredFactor: 0 }).value === '30.7');
 check('a published factor to some OTHER unit is not used',
   reconcileUnit({ value: '1.15', readingUnit: 'mg/dL', fieldUnit: 'mmol/L', declaredUnit: 'umol/L', declaredFactor: 88.4 }).verdict === 'mismatch');
+
+/* ==========================================================================
+   One patient per record
+   --------------------------------------------------------------------------
+   A report went out headed with one patient's number and name, another
+   patient's sample number, and a third set of readings. All three were real
+   and none of them belonged together.
+
+   One socket message is one patient, so recording "the text this arrived in"
+   against a message was harmless for every protocol that streams. A file is
+   not: one export holds a whole morning, the parser returns a message per
+   sample, and the whole file was recorded against each of them. Nothing read
+   it until the patient's name was read back out — and then every report from
+   that file was headed with whichever patient happened to be written first.
+   ======================================================================== */
+console.log('\nOne patient per record');
+console.log('----------------------');
+const MANY = fs.readFileSync(path.join(here, '..', 'tests', 'fixtures', 'bt1500_export_many_patients.txt'), 'latin1');
+const manySamples = parseBt1500Export(MANY);
+check('the fixture holds several patients in one file', manySamples.length >= 10, String(manySamples.length));
+check('each message carries only its own lines',
+  manySamples.every(m => new Set(m.raw.split('\n').map(l => l.split('|')[0].trim())).size === 1),
+  JSON.stringify(manySamples.filter(m => new Set(m.raw.split('\n').map(l => l.split('|')[0].trim())).size !== 1).map(m => m.sampleId)));
+
+/*
+ * The whole file, with no sample named. This is what was stored against every
+ * message, and reading a patient out of it must now yield NOBODY rather than
+ * whoever is written first.
+ */
+const unnamed = readPatient(MANY, null);
+check('a file of many patients, asked who "the" patient is, names nobody',
+  unnamed.patientId === null && unnamed.patientName === null,
+  JSON.stringify({ id: unnamed.patientId, name: unnamed.patientName }));
+
+const firstInFile = MANY.split(/\r?\n/)[0].split('|')[0].trim();
+let crossed = 0;
+for (const m of manySamples) {
+  const fromOwn = readPatient(m.raw, m.runAt, m.sampleId);
+  const fromWhole = readPatient(MANY, m.runAt, m.sampleId);
+  if (fromOwn.patientId && fromOwn.patientId !== m.sampleId) crossed++;
+  if (fromWhole.patientId && fromWhole.patientId !== m.sampleId) crossed++;
+}
+check('no sample reads back as another patient, from its own lines or the whole file',
+  crossed === 0, `${crossed} crossed`);
+check('and not one of them inherits the first patient in the file',
+  manySamples.filter(m => m.sampleId !== firstInFile)
+    .every(m => readPatient(m.raw, m.runAt, m.sampleId).patientId !== firstInFile));
+
+/*
+ * Records already written before this was fixed still hold the whole file.
+ * Naming the sample is what recovers the right patient from them, so those
+ * reports correct themselves rather than staying wrong or going blank.
+ */
+const repairable = manySamples.filter(m => classifyToken(String(m.sampleId)).kind !== 'name');
+check('an existing record holding the whole file still yields the right patient when the sample is named',
+  repairable.every(m => readPatient(MANY, m.runAt, m.sampleId).patientId === m.sampleId),
+  JSON.stringify(repairable
+    .map(m => [m.sampleId, readPatient(MANY, m.runAt, m.sampleId).patientId])
+    .filter(([want, got]) => want !== got).slice(0, 3)));
+check('and the right name with it',
+  repairable.every(m => {
+    const line = MANY.split(/\r?\n/).find(l => l.split('|')[0].trim() === m.sampleId);
+    const field = line.split('|');
+    const want = [field[2].trim(), field[1].trim()].filter(Boolean).join(' ');
+    return !want || readPatient(MANY, m.runAt, m.sampleId).patientName === want;
+  }));
+
+/* ==========================================================================
+   The shapes this laboratory writes its numbers in
+   ======================================================================== */
+console.log('\nThe shapes this laboratory writes its numbers in');
+console.log('------------------------------------------------');
+for (const value of ['AAN2667', 'ABQ2245', 'AAX3001', 'aan2667', 'XXX1234']) {
+  check(`${value} is a patient number: three letters, four digits`, looksLikePatientId(value));
+}
+for (const value of ['AB01234', 'ZQ', '001', '2611002770', 'AAN667', 'AAAN2667']) {
+  check(`${value} is not claimed as a patient number`, !looksLikePatientId(value), classifyToken(value).kind);
+}
+check('a prefixed number is judged on the part that identifies',
+  looksLikePatientId('AR-A05-AAN2667'));
+/*
+ * 2611002770 is sample 2770 of November 2026. The year and month make it long,
+ * and length is what separates a scanned barcode from a bench sequence number.
+ */
+check('2611002770 is a barcode', looksLikeBarcode('2611002770') && classifyToken('2611002770').kind === 'barcode');
+check('001 is a bench sequence number, not a barcode',
+  !looksLikeBarcode('001') && classifyToken('001').kind === 'sample_number');
+/*
+ * An identifier of neither shape is still an identifier. The analyser was
+ * given what it was given, and a sample is never dropped for being numbered
+ * unusually — it is simply not claimed to be a patient number.
+ */
+check('an identifier of another shape still matches itself', sameIdentity('AB01234', 'AB01234') === 'exact');
+check('and is carried as another kind of identifier', classifyToken('AB01234').kind === 'other_id');
+
+console.log('\nA laboratory that numbers differently');
+console.log('-------------------------------------');
+setIdentityRules({ patientId: '^[A-Za-z]{2}[0-9]{5}$', barcode: '^[0-9]{6}$' });
+check('its own shape is recognised', looksLikePatientId('AB01234'));
+check('and the default one is not', !looksLikePatientId('AAN2667'));
+check('its own barcode length is accepted', looksLikeBarcode('002770'));
+check('and the longer one is not', !looksLikeBarcode('2611002770'));
+setIdentityRules({ patientId: '', barcode: '' });
+check('cleared, it falls back to letters-and-digits',
+  looksLikePatientId('AB01234') && looksLikePatientId('AAN2667'));
+setIdentityRules(DEFAULT_IDENTITY_RULES);
+check('and the defaults restore', looksLikePatientId('AAN2667') && !looksLikePatientId('AB01234'));
+check('the rules can be read back', identityRules().patientId === DEFAULT_IDENTITY_RULES.patientId);
+
+console.log('\nA format that would lose every identifier is refused');
+console.log('----------------------------------------------------');
+const ours = ['AAN2667', 'ABQ2245', 'AAX3001'];
+check('a valid format that fits is accepted', checkPattern('^[A-Za-z]{3}[0-9]{4}$', ours).ok);
+check('one that cannot compile is refused', !checkPattern('(((', ours).ok);
+/*
+ * This one is legal JavaScript — the unterminated brace becomes literal text —
+ * so it compiles and matches nothing. Saved, it would quietly stop every
+ * identifier in the laboratory being recognised.
+ */
+check('and one that compiles but matches nothing is refused too',
+  !checkPattern('^[A-Za-z]{3}[0-9]{4', ours).ok, JSON.stringify(checkPattern('^[A-Za-z]{3}[0-9]{4', ours)));
+check('the refusal says what it would have cost',
+  /matches none/.test(String(checkPattern('^[A-Za-z]{3}[0-9]{4', ours).note)));
+check('an empty format is allowed, meaning "no rule"', checkPattern('', ours).ok);
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);

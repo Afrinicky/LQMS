@@ -1770,7 +1770,20 @@ class Link {
         // Recorded through the one intake every road in uses, so a transmission
         // read off a socket and one posted to a feed are the same record.
         messageId = recordTransmission(db, {
-          linkId: this.id, peer, raw: text,
+          /*
+           * The message's OWN text, not the whole transmission it arrived in.
+           *
+           * One socket message is one patient, so for every protocol that
+           * streams these were the same thing and `text` was harmless. A file
+           * is not: one export holds a whole morning, the parser returns a
+           * message per sample, and recording the file against each of them
+           * put eleven patients into eleven records that each claimed all
+           * eleven. Nothing read that until the patient's name was read back
+           * out of it — and then every report from the file was headed with
+           * the first patient in it, beside another patient's sample number
+           * and another patient's results.
+           */
+          linkId: this.id, peer, raw: message.raw || text,
           sampleId: message.sampleId, lotNumber: message.lotNumber,
           instrument: message.instrument, runAt: message.runAt,
           values, kind, fingerprint,
@@ -1809,7 +1822,8 @@ class Link {
             instrument: message.instrument ?? null,
             runAt: message.runAt ?? null,
             results: values,
-            raw: text,
+            // This message's own text, for the same reason as above.
+            raw: message.raw || text,
           });
         } catch (error) {
           this.emit('warn', `The middleware could not take this message on: ${(error as Error).message}. It is recorded here in full.`);

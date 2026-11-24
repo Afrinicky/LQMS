@@ -163,7 +163,7 @@ function hydrate(row: any, agreement: IdentifierAgreement, matchedField: 'sample
     priorFills: Number(row.prior_fills ?? 0),
     lastFilledAt: row.last_filled_at ?? null,
     lastFilledBy: row.last_filled_by ?? null,
-    demographics: demographicsOf(row.raw_message, row.instrument_run_at ?? row.received_at),
+    demographics: demographicsOf(row.raw_message, row.instrument_run_at ?? row.received_at, row.sample_id),
   };
 }
 
