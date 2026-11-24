@@ -86,7 +86,18 @@ export function ageAt(birthDate: string | null, on: string | null): string | nul
  * protocol: a capture that holds an HL7 segment inside an ASTM session is
  * common enough, and reading the segment that is actually there costs nothing.
  */
-export function demographicsOf(raw: string | null | undefined, runAt?: string | null): Demographics {
+export function demographicsOf(
+  raw: string | null | undefined,
+  runAt?: string | null,
+  /**
+   * The sample this text is being read FOR, where the caller knows it.
+   *
+   * A delimited export holds many patients in one file. Where a record was
+   * written against the whole file rather than its own lines, naming the
+   * sample is what keeps the right patient attached to it.
+   */
+  sampleId?: string | null,
+): Demographics {
   const text = String(raw ?? '');
   if (!text.trim()) return { ...EMPTY_DEMOGRAPHICS };
 
@@ -104,7 +115,28 @@ export function demographicsOf(raw: string | null | undefined, runAt?: string | 
    * so it is accepted as an identifier only if it looks like one.
    */
   if (looksLikeBt1500Export(text)) {
-    for (const field of bt1500ExportFields(text)) {
+    const rows = bt1500ExportFields(text);
+    const wanted = String(sampleId ?? '').trim().toUpperCase();
+
+    /*
+     * Which lines in this text are this patient's.
+     *
+     * Where the caller named the sample, only its lines are read. Where it did
+     * not, the text must describe ONE patient or nothing is claimed about it:
+     * a file holding eleven patients cannot be asked who "the" patient is, and
+     * answering with the first one is how a report comes to carry one
+     * patient's name, another's sample number and a third patient's results.
+     */
+    const mine = wanted
+      ? rows.filter(field => (field[0] ?? '').trim().toUpperCase() === wanted)
+      : rows;
+    const distinct = new Set(mine.map(field => (field[0] ?? '').trim().toUpperCase()).filter(Boolean));
+    if (!mine.length || distinct.size > 1) {
+      out.age = ageAt(out.birthDate, runAt ?? null);
+      return out;
+    }
+
+    for (const field of mine) {
       const code = (field[0] ?? '').trim();
       const surname = (field[1] ?? '').trim();
       const given = (field[2] ?? '').trim();

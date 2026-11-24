@@ -408,6 +408,8 @@ function Forms({ adapters, reference, mayEdit, mayRemove, busy, setBusy, onError
 
   return (
     <>
+      <IdentifierFormats {...{ onError, onNotice, mayEdit }} />
+
       <Panel
         title="Result-entry forms"
         subtitle="Which pages carry a form, how the identifier is read off it, and what the filler may do there."
@@ -689,4 +691,102 @@ export function DeviceFacts({ device }: { device: Device }) {
     { label: 'Last seen', value: when(device.last_seen_at) },
     { label: 'Fills', value: device.fills },
   ]} />;
+}
+
+
+/* ============================================================================
+   How this laboratory writes its numbers
+   ----------------------------------------------------------------------------
+   A patient number is three letters and four digits here and something else
+   elsewhere, so the shapes are settings rather than assumptions built into the
+   software. They decide only what a value is RECOGNISED as — which of several
+   numbers on a page is the patient's, and which is a barcode. Nothing is ever
+   discarded for failing to match: the analyser was given what it was given.
+   ========================================================================= */
+interface IdentityRulesPayload {
+  rules: { patientId: string; barcode: string };
+  defaults: { patientId: string; barcode: string };
+  labels: Record<string, string>;
+  hints: Record<string, string>;
+  examples: string[];
+}
+
+function IdentifierFormats({ onError, onNotice, mayEdit }: {
+  onError: (message: string | null) => void;
+  onNotice: (message: string) => void;
+  mayEdit: boolean;
+}) {
+  const [payload, setPayload] = useState<IdentityRulesPayload | null>(null);
+  const [draft, setDraft] = useState<{ patientId: string; barcode: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const data = await api<IdentityRulesPayload>('/result-filler/identity-rules');
+        setPayload(data);
+        setDraft({ ...data.rules });
+      } catch { /* the panel simply does not appear */ }
+    })();
+  }, []);
+
+  if (!payload || !draft) return null;
+
+  const dirty = draft.patientId !== payload.rules.patientId || draft.barcode !== payload.rules.barcode;
+
+  async function save() {
+    setBusy(true); onError(null);
+    try {
+      const saved = await api<{ rules: { patientId: string; barcode: string } }>(
+        '/result-filler/identity-rules', { method: 'PUT', body: JSON.stringify(draft) });
+      setPayload(current => (current ? { ...current, rules: saved.rules } : current));
+      setDraft({ ...saved.rules });
+      onNotice('Identifier formats saved. They apply to every form from now on.');
+    } catch (e) { onError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <Panel
+      title="Identifier formats"
+      subtitle="What a patient number and a specimen barcode look like here, so the filler can tell one from the other."
+      actions={mayEdit && (
+        <>
+          <button
+            className="btn ghost"
+            disabled={busy}
+            onClick={() => setDraft({ ...payload.defaults })}
+          >Restore defaults</button>
+          <button className="btn" disabled={!dirty || busy} onClick={() => void save()}>Save</button>
+        </>
+      )}
+    >
+      <div className="mw-grid">
+        <Field
+          label={payload.labels.patientId}
+          value={draft.patientId}
+          onValue={value => setDraft(current => ({ ...current!, patientId: value }))}
+          placeholder={payload.defaults.patientId}
+          disabled={!mayEdit}
+          hint={payload.hints.patientId}
+          wide
+        />
+        <Field
+          label={payload.labels.barcode}
+          value={draft.barcode}
+          onValue={value => setDraft(current => ({ ...current!, barcode: value }))}
+          placeholder={payload.defaults.barcode}
+          disabled={!mayEdit}
+          hint={payload.hints.barcode}
+          wide
+        />
+      </div>
+      {payload.examples.length > 0 && (
+        <Note>
+          Identifiers received recently: {payload.examples.slice(0, 12).join(', ')}
+          {payload.examples.length > 12 ? ' …' : ''}. A format matching none of them is refused when saved.
+        </Note>
+      )}
+    </Panel>
+  );
 }

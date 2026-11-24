@@ -82,6 +82,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { ensureDataDirs, getDb } from './db/database.js';
 import { installModelRegistry } from './services/instrumentModels.js';
+import { installIdentityRules } from './services/identityRules.js';
 import { seedShippedIntervals } from './services/resultFiller/referenceRanges.js';
 import { startBackgroundServices } from './services/backgroundJobs.js';
 import { requireMiddlewareOn } from './services/middlewareSwitch.js';
@@ -120,6 +121,12 @@ export function createApiServer() {
    * parameter gets the same answer, including the bridge.
    */
   installModelRegistry(getDb);
+  /*
+   * The shapes this laboratory writes its patient numbers and barcodes in.
+   * Loaded before anything is served, so the bridge, the report and the
+   * result filler all read a value the same way.
+   */
+  installIdentityRules(getDb);
   /*
    * The reference intervals this system ships with, loaded once so a report
    * has ranges the first time it is printed. It writes only where the

@@ -33,8 +33,10 @@
 export type TokenKind =
   /** Digits only and long enough to be a scanned barcode. */
   | 'barcode'
-  /** Letters and digits together: a patient or laboratory number. */
+  /** Letters and digits in this laboratory's own patient-number shape. */
   | 'patient_id'
+  /** Letters and digits, but not that shape: still an identifier, not claimed as a patient's. */
+  | 'other_id'
   /** Digits only, too short to be a barcode: a bench sequence number. */
   | 'sample_number'
   /** Letters only: a person. */
@@ -53,7 +55,82 @@ export interface IdentityToken {
   core: string | null;
 }
 
-/** A barcode is this many digits or more. Below it, a bench sequence number. */
+/**
+ * How THIS laboratory writes its numbers.
+ *
+ * The defaults are St Elizabeth's: a patient number is three letters and four
+ * digits — AAN2667, ABQ2245 — and a barcode is digits only, written as two
+ * for the year, two for the month and the rest a running number, so
+ * 2611002770 is sample 2770 of November 2026.
+ *
+ * Another laboratory numbers differently, and nothing here is allowed to
+ * assume otherwise, so both shapes are settings with these as their defaults.
+ * A laboratory that clears them falls back to the general rules: letters and
+ * digits together is a patient number, digits alone and long is a barcode.
+ */
+export interface IdentityRules {
+  /** The shape of a patient number, as a regular expression over the core. */
+  patientId: string;
+  /** The shape of a barcode or sample number. */
+  barcode: string;
+}
+
+export const DEFAULT_IDENTITY_RULES: IdentityRules = {
+  patientId: '^[A-Za-z]{3}[0-9]{4}$',
+  barcode: '^[0-9]{8,}$',
+};
+
+export const IDENTITY_RULE_LABELS: Record<keyof IdentityRules, string> = {
+  patientId: 'Patient identifier format',
+  barcode: 'Barcode or sample number format',
+};
+
+export const IDENTITY_RULE_HINTS: Record<keyof IdentityRules, string> = {
+  patientId:
+    'A regular expression for this laboratory\u2019s patient numbers, tested against the identifying part '
+    + 'only \u2014 so AR-A05-AAN2667 is tested as AAN2667. The default is three letters and four digits. '
+    + 'Leave it empty to accept any value carrying both letters and digits.',
+  barcode:
+    'A regular expression for specimen barcodes. The default is digits only, eight or more \u2014 for '
+    + 'instance 2611002770, being the year, the month and the sample\u2019s own number. Leave it empty to '
+    + 'accept any run of eight or more digits.',
+};
+
+/** Compile a configured shape, falling back where a laboratory typed something invalid. */
+function ruleFor(pattern: string | undefined, fallback: string): RegExp | null {
+  const text = String(pattern ?? '').trim();
+  if (!text) return null;
+  try { return new RegExp(text); } catch { /* fall through to the default */ }
+  try { return new RegExp(fallback); } catch { return null; }
+}
+
+let active: IdentityRules = { ...DEFAULT_IDENTITY_RULES };
+let patientRule: RegExp | null = ruleFor(active.patientId, DEFAULT_IDENTITY_RULES.patientId);
+let barcodeRule: RegExp | null = ruleFor(active.barcode, DEFAULT_IDENTITY_RULES.barcode);
+
+/**
+ * Adopt this laboratory's own shapes.
+ *
+ * Called once as the server starts and again whenever an administrator
+ * changes them. Everything that classifies a value reads these, so a change
+ * takes effect everywhere at once rather than in whichever module remembered
+ * to ask.
+ */
+export function setIdentityRules(rules: Partial<IdentityRules> | null | undefined): IdentityRules {
+  active = {
+    patientId: rules?.patientId ?? DEFAULT_IDENTITY_RULES.patientId,
+    barcode: rules?.barcode ?? DEFAULT_IDENTITY_RULES.barcode,
+  };
+  patientRule = ruleFor(active.patientId, DEFAULT_IDENTITY_RULES.patientId);
+  barcodeRule = ruleFor(active.barcode, DEFAULT_IDENTITY_RULES.barcode);
+  return { ...active };
+}
+
+export function identityRules(): IdentityRules {
+  return { ...active };
+}
+
+/** A barcode is this many digits or more where no shape is configured. */
 const BARCODE_MIN_DIGITS = 8;
 const BARCODE_MAX_DIGITS = 24;
 
@@ -81,7 +158,22 @@ export function looksLikeMeasurement(value: unknown): boolean {
 /** Digits only, and long enough that nobody typed it by hand. */
 export function looksLikeBarcode(value: unknown): boolean {
   const text = tidy(value).replace(/[\s-]/g, '');
-  return /^\d+$/.test(text) && text.length >= BARCODE_MIN_DIGITS && text.length <= BARCODE_MAX_DIGITS;
+  if (!/^\d+$/.test(text)) return false;
+  if (barcodeRule) return barcodeRule.test(text);
+  return text.length >= BARCODE_MIN_DIGITS && text.length <= BARCODE_MAX_DIGITS;
+}
+
+/**
+ * Is this the shape this laboratory gives its patient numbers?
+ *
+ * Tested against the identifying part, so a number written with its facility
+ * and site prefix is judged on the part that names the patient.
+ */
+export function looksLikePatientId(value: unknown): boolean {
+  const core = identifierCore(value);
+  if (!core) return false;
+  if (patientRule) return patientRule.test(core);
+  return /[A-Z]/.test(core) && /\d/.test(core);
 }
 
 /**
@@ -144,7 +236,15 @@ export function classifyToken(value: unknown): IdentityToken {
 
   const bare = raw.replace(/[\s-]/g, '');
   if (/^\d+$/.test(bare)) return { raw, kind: 'sample_number', core: bare };
-  if (/[A-Za-z]/.test(raw) && /\d/.test(raw)) return { raw, kind: 'patient_id', core: identifierCore(raw) };
+  if (looksLikePatientId(raw)) return { raw, kind: 'patient_id', core: identifierCore(raw) };
+  /*
+   * Letters and digits, but not the shape this laboratory uses. It still
+   * identifies the sample — it is what the analyser was given — so it keeps a
+   * core and is compared like any other identifier. It is simply not claimed
+   * to be a patient number, which matters where something has to choose
+   * between two values on a page.
+   */
+  if (/[A-Za-z]/.test(raw) && /\d/.test(raw)) return { raw, kind: 'other_id', core: identifierCore(raw) };
   return { raw, kind: 'unknown', core: identifierCore(raw) };
 }
 
