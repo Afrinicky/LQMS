@@ -35,6 +35,7 @@ import { analyteConversion, analyteMass } from '../shared/constants/analyteConve
 import { reconcileUnit, mayFill, settledAutomatically } from '../shared/constants/unitReconcile.ts';
 import { decimalsFor, formatResult, setPrecisionOverrides, MAX_DECIMALS } from '../shared/constants/reportingPrecision.ts';
 import { identifyAnalyte } from '../shared/constants/analyteIdentity.ts';
+import { canonicalAnalyte, matchAnalyte, MATCH_FILL_THRESHOLD } from '../shared/constants/formIntelligence.ts';
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => {
@@ -195,6 +196,63 @@ check('a stated contradiction still fills nothing', !mayFill('mismatch'));
 check('an unstated unit still fills and is flagged',
   mayFill('unstated') && reconcileUnit({ value: '5', readingUnit: 'mmol/L', fieldUnit: '' }).verdict === 'unstated');
 check('an analyte conversion settles itself, like the others', settledAutomatically('analyte'));
+
+/*
+ * The matching dictionary, which is a different table from the conversion one
+ * above and has to agree with it.
+ *
+ * Two faults from the bench are guarded here. An analyser that sends its
+ * bilirubins run together — IndBil, TotBil, DirBil — matched nothing, so the
+ * parameter could neither be filled nor added. And BUN sat in the dictionary
+ * as a synonym of urea, which it is not: the two differ by a factor of 2.14,
+ * and a ratio built on the confusion read 41.8 where it should have read 19.5.
+ */
+console.log('\nThe matching dictionary');
+console.log('-----------------------');
+const canon = label => canonicalAnalyte(label);
+check('IndBil is indirect bilirubin', canon('IndBil') === 'INDIRECT BILIRUBIN', String(canon('IndBil')));
+check('and so are IND BIL and I.BIL',
+  canon('IND BIL') === 'INDIRECT BILIRUBIN' && canon('I.BIL') === 'INDIRECT BILIRUBIN',
+  `${canon('IND BIL')} / ${canon('I.BIL')}`);
+check('TotBil is total bilirubin', canon('TotBil') === 'TOTAL BILIRUBIN', String(canon('TotBil')));
+check('DirBil is direct bilirubin', canon('DirBil') === 'DIRECT BILIRUBIN', String(canon('DirBil')));
+check('and the indirect bilirubin it resolves to has a stated precision',
+  decimalsFor(canon('IndBil'), 'umol/L') === 1 && decimalsFor(canon('IndBil'), 'mg/dL') === 2,
+  `${decimalsFor(canon('IndBil'), 'umol/L')} / ${decimalsFor(canon('IndBil'), 'mg/dL')}`);
+check('a run-together code still matches a spaced field label',
+  matchAnalyte('IndBil', '', 'Indirect Bilirubin').score >= MATCH_FILL_THRESHOLD,
+  String(matchAnalyte('IndBil', '', 'Indirect Bilirubin').score));
+
+check('urea is urea', canon('Urea') === 'UREA', String(canon('Urea')));
+check('BUN is BUN, not urea', canon('BUN') === 'BUN', String(canon('BUN')));
+check('blood urea nitrogen is BUN', canon('Blood Urea Nitrogen') === 'BUN', String(canon('Blood Urea Nitrogen')));
+check('serum urea is urea', canon('Serum Urea') === 'UREA', String(canon('Serum Urea')));
+check('and a urea field is never filled from a BUN reading',
+  matchAnalyte('BUN', 'Blood urea nitrogen', 'Urea').score < MATCH_FILL_THRESHOLD,
+  String(matchAnalyte('BUN', 'Blood urea nitrogen', 'Urea').score));
+
+/*
+ * Every parameter the filler can write has a stated precision, calculated
+ * parameters included, because a quotient written raw is the fault that sent
+ * a ratio out to ten decimal places.
+ */
+console.log('\nCalculated parameters are written to a stated precision');
+console.log('-------------------------------------------------------');
+check('the urea creatinine ratio to one decimal place', decimalsFor('UREA CREATININE RATIO', '') === 1,
+  String(decimalsFor('UREA CREATININE RATIO', '')));
+check('the BUN creatinine ratio likewise', decimalsFor('BUN CREATININE RATIO', '') === 1,
+  String(decimalsFor('BUN CREATININE RATIO', '')));
+check('the cholesterol HDL ratio likewise', decimalsFor('CHOLESTEROL HDL RATIO', '') === 1,
+  String(decimalsFor('CHOLESTEROL HDL RATIO', '')));
+check('creatinine clearance as a whole number', decimalsFor('CREATININE CLEARANCE', 'mL/min') === 0,
+  String(decimalsFor('CREATININE CLEARANCE', 'mL/min')));
+check('and an administrator may set any of them',
+  (() => {
+    setPrecisionOverrides({ 'UREA CREATININE RATIO|': 2 });
+    const set = decimalsFor('UREA CREATININE RATIO', '');
+    setPrecisionOverrides({});
+    return set === 2 && decimalsFor('UREA CREATININE RATIO', '') === 1;
+  })());
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);

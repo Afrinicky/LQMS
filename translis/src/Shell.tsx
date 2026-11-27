@@ -6,6 +6,7 @@ import {
 import { useAuth } from '../../src/hooks/useAuth';
 import { ThemeToggle } from '../../src/components/ui/ThemeToggle';
 import { useInstallation } from './useInstallation';
+import TitleBar, { hasWindowFrame } from './TitleBar';
 
 /**
  * The application frame: SECHLIMS's own, with three entries instead of
@@ -27,7 +28,8 @@ export default function Shell({ configures, children }: { configures: boolean; c
   const [collapsed, setCollapsed] = useState(false);
 
   return (
-    <div className={`app-shell ${collapsed ? 'collapsed' : ''}`}>
+    <div className={`app-shell ${hasWindowFrame() ? 'framed' : ''} ${collapsed ? 'collapsed' : ''}`}>
+      <TitleBar />
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark"><Waypoints size={20} /></span>

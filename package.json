@@ -106,7 +106,8 @@
     "check:harmonisation": "npx tsx scripts/result-harmonisation-check.mjs",
     "check:patient-context": "npx tsx scripts/patient-context-check.mjs",
     "check:calculated": "npx tsx scripts/calculated-parameters-check.mjs",
-    "check:filler-access": "npx tsx scripts/filler-access-check.mjs"
+    "check:filler-access": "npx tsx scripts/filler-access-check.mjs",
+    "check:live-transmissions": "npx tsx scripts/live-transmissions-check.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",

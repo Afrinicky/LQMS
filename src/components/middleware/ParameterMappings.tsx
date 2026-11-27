@@ -24,7 +24,7 @@ import { PRODUCT } from '../../constants/product';
  * notices nothing at all.
  */
 
-const TABS = ['Analyser → SECHLIMS', 'SECHLIMS → LIS'] as const;
+const TABS = ['Analyser → SECHLIMS', 'SECHLIMS → LIS', 'Calculated Parameters'] as const;
 type Tab = (typeof TABS)[number];
 
 /**
@@ -37,6 +37,7 @@ type Tab = (typeof TABS)[number];
 const TAB_LABELS: Record<Tab, string> = {
   'Analyser → SECHLIMS': `Analyser → ${PRODUCT}`,
   'SECHLIMS → LIS': `${PRODUCT} → LIS`,
+  'Calculated Parameters': 'Calculated Parameters',
 };
 
 type MappingLink = {
@@ -85,6 +86,9 @@ export default function MiddlewareParameterMappings({ destinations, canConfigure
 
       {tab === 'Analyser → SECHLIMS' && <FromAnalyser profiles={data.profiles} units={data.units} {...shared} />}
       {tab === 'SECHLIMS → LIS' && <ToLis lhimsMaps={data.lhimsMaps} units={data.units} destinations={destinations} {...shared} />}
+      {tab === 'Calculated Parameters' && (
+        <CalculatedParameters onError={onError} onNotice={onNotice} mayEdit={canConfigure} mayRemove={canConfigure} />
+      )}
     </>
   );
 }
@@ -1359,5 +1363,173 @@ function StandardSet({ busy, onApply }: {
         </button>
       </div>
     </div>
+  );
+}
+
+/* ============================================================================
+   Calculated parameters
+   ----------------------------------------------------------------------------
+   The formulae for parameters no analyser measures. Each input declares the
+   unit its equation was written for, so whatever unit a machine reports in,
+   the equation is fed the number it expects — one equation serves every
+   analyser in the laboratory.
+   ========================================================================= */
+interface FormulaRow {
+  key: string;
+  name: string;
+  aliases: string[];
+  unit: string | null;
+  inputs: Array<{ name: string; analyte: string; unit: string | null }>;
+  needs: string[];
+  expression: string;
+  validWhen?: string | null;
+  invalidNote?: string | null;
+  group?: string | null;
+  active: boolean;
+  source: string;
+  builtIn: boolean;
+}
+
+const BLANK_FORMULA: FormulaRow = {
+  key: '', name: '', aliases: [], unit: '', inputs: [], needs: [],
+  expression: '', validWhen: '', invalidNote: '', group: '', active: true, source: '', builtIn: false,
+};
+
+function CalculatedParameters({ onError, onNotice, mayEdit, mayRemove }: {
+  onError: (message: string | null) => void;
+  onNotice: (message: string) => void;
+  mayEdit: boolean;
+  mayRemove: boolean;
+}) {
+  const [rows, setRows] = useState<FormulaRow[] | null>(null);
+  const [editing, setEditing] = useState<FormulaRow | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try { setRows((await api<{ formulas: FormulaRow[] }>('/result-filler/formulas')).formulas); }
+    catch { /* the panel simply does not appear */ }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  if (!rows) return null;
+
+  async function act(run: () => Promise<unknown>, note: string) {
+    setBusy(true); onError(null);
+    try { await run(); onNotice(note); await load(); setEditing(null); }
+    catch (e) { onError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  const set = (patch: Partial<FormulaRow>) => setEditing(current => (current ? { ...current, ...patch } : current));
+
+  return (
+    <>
+      <Panel
+        title="Calculated parameters"
+        subtitle="Parameters worked out from results and patient details rather than measured. Each populates its box alongside the measured results."
+        actions={mayEdit && <button className="btn" onClick={() => setEditing({ ...BLANK_FORMULA })}><Plus size={13} /> Add a formula</button>}
+      >
+        {!rows.length ? <Note>No formula is configured.</Note> : (
+          <table className="data-table mw-table">
+            <thead>
+              <tr><th>Parameter</th><th>Formula</th><th>Needs</th><th>Unit</th><th>State</th><th /></tr>
+            </thead>
+            <tbody>
+              {rows.map(row => (
+                <tr key={row.key}>
+                  <td>
+                    <strong>{row.name}</strong>
+                    {row.group && <div className="mw-sub">One of several for {row.group.replace(/_/g, ' ')}</div>}
+                  </td>
+                  <td><code className="mw-code">{row.expression}</code></td>
+                  <td>{row.needs.length ? row.needs.join(', ') : '—'}</td>
+                  <td>{row.unit || '—'}</td>
+                  <td>{row.active ? 'Active' : 'Disabled'}</td>
+                  <td className="mw-right">
+                    {mayEdit && (
+                      <button className="btn ghost" disabled={busy} onClick={() => setEditing(row)}>Edit</button>
+                    )}
+                    {mayEdit && (
+                      <button
+                        className="btn ghost"
+                        disabled={busy}
+                        onClick={() => void act(
+                          () => api(`/result-filler/formulas/${row.key}`, { method: 'PUT', body: JSON.stringify({ ...row, active: !row.active }) }),
+                          `${row.name} ${row.active ? 'disabled' : 'enabled'}.`)}
+                      >{row.active ? 'Disable' : 'Enable'}</button>
+                    )}
+                    {mayRemove && !row.builtIn && (
+                      <button
+                        className="btn ghost"
+                        disabled={busy}
+                        onClick={() => void act(() => api(`/result-filler/formulas/${row.key}`, { method: 'DELETE' }), `${row.name} removed.`)}
+                      >Remove</button>
+                    )}
+                    {mayEdit && row.builtIn && (
+                      <button
+                        className="btn ghost"
+                        disabled={busy}
+                        onClick={() => void act(() => api(`/result-filler/formulas/${row.key}/restore`, { method: 'POST' }), `${row.name} restored.`)}
+                      >Restore</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
+
+      {editing && (
+        <Panel
+          title={editing.key ? `Edit ${editing.name}` : 'New formula'}
+          subtitle="Each input names a parameter and the unit the equation expects. The reading is converted to that unit before the equation sees it."
+        >
+          <div className="mw-grid">
+            <Field label="Parameter name" value={editing.name} onValue={value => set({ name: value })}
+              hint="What a result field for it is called, for instance eGFR." />
+            <Field label="Unit" value={editing.unit ?? ''} onValue={value => set({ unit: value })}
+              hint="The unit the equation produces. Leave empty for a ratio." />
+            <Field label="Other names on forms" value={editing.aliases.join(', ')}
+              onValue={value => set({ aliases: value.split(',').map(a => a.trim()).filter(Boolean) })}
+              hint="Comma separated, for forms that label the box differently." wide />
+            <Field label="Formula" value={editing.expression} onValue={value => set({ expression: value })}
+              hint="Arithmetic over the input names, plus age, female and male. For instance: urea / creatinine" wide />
+            <Field label="Inputs" value={editing.inputs.map(i => `${i.name}=${i.analyte}${i.unit ? ` in ${i.unit}` : ''}`).join('; ')}
+              onValue={value => set({
+                inputs: value.split(';').map(part => {
+                  const [left, right = ''] = part.split('=');
+                  const [analyte, unit] = right.split(/\s+in\s+/);
+                  return { name: (left || '').trim(), analyte: (analyte || '').trim(), unit: (unit || '').trim() || null };
+                }).filter(input => input.name && input.analyte),
+              })}
+              hint="Semicolon separated, as name=Parameter in unit. For instance: urea=Urea in mmol/L; creatinine=Creatinine in mmol/L" wide />
+            <Field label="Patient details needed" value={editing.needs.join(', ')}
+              onValue={value => set({ needs: value.split(',').map(n => n.trim()).filter(Boolean) })}
+              hint="Comma separated: age, sex, weight, height. Leave empty where the equation needs none." />
+            <Field label="Only when" value={editing.validWhen ?? ''} onValue={value => set({ validWhen: value })}
+              hint="A condition that must hold, for instance age >= 18. Leave empty to apply always." />
+            <Field label="Why not reported" value={editing.invalidNote ?? ''} onValue={value => set({ invalidNote: value })}
+              hint="Shown when the condition does not hold." wide />
+            <Field label="Group" value={editing.group ?? ''} onValue={value => set({ group: value })}
+              hint="Formulae sharing a group report the same parameter; only one is active at a time." />
+            <Field label="Source" value={editing.source} onValue={value => set({ source: value })}
+              hint="Where the equation comes from. Kept with every result it produces." wide />
+          </div>
+          <div className="pr-btns">
+            <button className="btn ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
+            <button
+              className="btn"
+              disabled={busy || !editing.name.trim() || !editing.expression.trim()}
+              onClick={() => void act(
+                () => (editing.key
+                  ? api(`/result-filler/formulas/${editing.key}`, { method: 'PUT', body: JSON.stringify(editing) })
+                  : api('/result-filler/formulas', { method: 'POST', body: JSON.stringify(editing) })),
+                `${editing.name} saved.`)}
+            >Save</button>
+          </div>
+        </Panel>
+      )}
+    </>
   );
 }

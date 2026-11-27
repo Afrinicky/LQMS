@@ -687,10 +687,15 @@
     + '<path d="M5 8a9 9 0 0 0 0 8M19 8a9 9 0 0 1 0 8M8.5 10.5a4 4 0 0 0 0 3M15.5 10.5a4 4 0 0 1 0 3"/>'
     + '<circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>';
 
+  /* A single horizontal rule. Minimise, not close: the panel folds to its bar. */
+  const MINIMISE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+    + ' stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 12h12"/></svg>';
+
   const PANEL_CSS = `
 :host { all: initial; }
 *, *::before, *::after { box-sizing: border-box; }
-.wrap { position: fixed; z-index: 2147483000; font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+.wrap { position: fixed; z-index: 2147483000;
+  font-family: var(--font, "Segoe UI", system-ui, -apple-system, Arial, sans-serif);
   color: #16202E; pointer-events: auto; }
 .fab { width: 56px; height: 56px; border-radius: 50%; border: 0; cursor: grab; position: relative;
   display: flex; align-items: center; justify-content: center; color: #fff; touch-action: none;
@@ -721,11 +726,39 @@
     transition-duration: .001ms !important; }
 }
 
+/*
+ * The surface.
+ *
+ * --sheet is how opaque the panel is, set by the slider in the footer and
+ * kept between .55 and 1. Below about .55 the page behind starts competing
+ * with the result values, and a figure somebody is about to put in a
+ * patient's record is the last thing that should be hard to read. The blur
+ * does the work of separating the panel from the page; the transparency is
+ * only how much of the page shows through it.
+ *
+ * Colours are unchanged: the same navy, slate and teal, now over glass.
+ */
 .panel { width: 376px; max-width: 94vw; max-height: 78vh; display: flex; flex-direction: column;
-  background: #fff; border: 1px solid #D5DEEC; border-radius: 16px; overflow: hidden;
-  box-shadow: 0 18px 46px rgba(10, 22, 44, .28); }
+  font-size: calc(1em * var(--scale, 1));
+  background: rgba(255, 255, 255, var(--sheet, .82));
+  -webkit-backdrop-filter: blur(var(--blur, 22px)) saturate(150%);
+  backdrop-filter: blur(var(--blur, 22px)) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, .55); border-radius: 18px; overflow: hidden;
+  box-shadow: 0 1px 0 rgba(255,255,255,.7) inset, 0 20px 50px rgba(10, 22, 44, .22); }
+
+/* Folded to its own bar. The host keeps receiving either way. */
+.panel.min .body, .panel.min .ft, .panel.min .livewrap { display: none; }
+
+/*
+ * No blur where the person has asked for less transparency, and no
+ * see-through either: the surface goes solid rather than merely unblurred,
+ * which is what that setting is asking for.
+ */
+@media (prefers-reduced-transparency: reduce) {
+  .panel { background: #fff; -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
 .hd { display: flex; align-items: center; gap: 10px; padding: 11px 12px; cursor: grab; touch-action: none;
-  background: #16284B; color: #EAF1FF; }
+  background: var(--header, #16284B); color: #EAF1FF; }
 .hd:active { cursor: grabbing; }
 .hd .av { width: 32px; height: 32px; border-radius: 50%; flex: 0 0 auto; display: flex; align-items: center;
   justify-content: center; background: radial-gradient(circle at 30% 25%, #2A5CA8, #13315F); }
@@ -736,7 +769,8 @@
   display: flex; align-items: center; }
 .hd button:hover { background: rgba(255,255,255,.14); }
 
-.body { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; background: #F7F9FC; }
+.body { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto;
+  background: rgba(247, 249, 252, .55); }
 .row { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
 .row span { color: #64748B; min-width: 74px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; }
 .row strong { font-weight: 650; word-break: break-word; }
@@ -757,6 +791,7 @@
 .msg { font-size: 11.5px; line-height: 1.5; color: #475569; margin: 0; }
 .msg.crit { color: #B91C1C; }
 .msg.warn { color: #B45309; }
+.msg.err { color: #B91C1C; }
 .results { list-style: none; margin: 0; padding: 0; max-height: 148px; overflow-y: auto;
   border: 1px solid #E2E8F0; border-radius: 10px; background: #fff; }
 .results li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 9px; font-size: 11.5px;
@@ -775,9 +810,31 @@
 .card.compare li.more { color: #94A3B8; }
 select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; border: 1px solid #CBD5E1;
   border-radius: 8px; background: #fff; }
-.ft { padding: 10px 12px; border-top: 1px solid #E2E8F0; background: #fff; display: flex; flex-direction: column; gap: 8px; }
+.ft { padding: 10px 12px; border-top: 1px solid rgba(226, 232, 240, .9);
+  background: rgba(255, 255, 255, .5); display: flex; flex-direction: column; gap: 8px; }
+
+/* How much of the page shows through. One row, at the foot, out of the way. */
+.sheet { display: flex; align-items: center; gap: 9px; }
+.sheet span { color: #64748B; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; }
+.sheet input[type=range] { flex: 1; accent-color: #1B3A6B; height: 18px; cursor: pointer; }
+
+/* The live transmissions, read only. */
+.livewrap { padding: 12px; display: flex; flex-direction: column; gap: 9px; overflow-y: auto;
+  background: rgba(247, 249, 252, .55); }
+.livewrap.hidden { display: none; }
+.lvhd { display: flex; align-items: center; gap: 8px; }
+.lvhd select { flex: 1; font: inherit; font-size: 12px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid #CBD5E1; background: #fff; color: #16202E; }
+.lvstate { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: #64748B; }
+.feed { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none;
+  max-height: 46vh; overflow-y: auto; }
+.feed li { display: flex; gap: 8px; font-size: 11.5px; line-height: 1.5; padding: 7px 9px;
+  border: 1px solid rgba(226, 232, 240, .9); border-radius: 10px; background: rgba(255,255,255,.72); }
+.feed li b { flex: 0 0 auto; font-weight: 600; font-variant-numeric: tabular-nums; color: #64748B; }
+.feed li.ok b { color: #15803D; } .feed li.warn b { color: #B45309; } .feed li.err b { color: #B91C1C; }
+.feed li span { word-break: break-word; }
 .btn { font: inherit; font-size: 12.5px; font-weight: 600; padding: 9px 14px; border-radius: 10px; cursor: pointer;
-  border: 1px solid #1B3A6B; background: #1B3A6B; color: #fff; display: flex; align-items: center;
+  border: 1px solid var(--accent, #1B3A6B); background: var(--accent, #1B3A6B); color: #fff; display: flex; align-items: center;
   justify-content: center; gap: 7px; width: 100%; }
 .btn:hover:not(:disabled) { background: #16284B; }
 .btn:disabled { opacity: .45; cursor: default; }
@@ -869,10 +926,12 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         <div class="hd">
           <span class="av">${ICON}</span>
           <span class="ti"><strong>SECHLIMS Result Filler</strong><small class="form-name">Checking this page…</small></span>
-          <button class="live" title="Live transmissions">${LIVE}</button>
-          <button class="close" title="Close">${CLOSE}</button>
+          <button class="live" title="Live transmissions" aria-label="Live transmissions">${LIVE}</button>
+          <button class="min" title="Minimise" aria-label="Minimise">${MINIMISE}</button>
+          <button class="close" title="Close" aria-label="Close">${CLOSE}</button>
         </div>
         <div class="body"></div>
+        <div class="livewrap hidden"></div>
         <div class="ft"></div>
       </div>`;
 
@@ -891,16 +950,23 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       footer: wrap.querySelector('.ft'),
       close: wrap.querySelector('.close'),
       live: wrap.querySelector('.live'),
+      min: wrap.querySelector('.min'),
+      panelEl: wrap.querySelector('.panel'),
+      liveWrap: wrap.querySelector('.livewrap'),
     };
 
     elements.fab.addEventListener('click', event => { if (!dragged) { event.stopPropagation(); toggle(true); } });
     elements.close.addEventListener('click', () => toggle(false));
-    // Opens the live transmission view on the host. Nothing is drawn here:
-    // the view already exists and is where the bench already looks.
-    elements.live.addEventListener('click', event => {
+    // Draws the live transmissions inside the panel, read-only. Opening a tab
+    // on the host was the earlier behaviour and the wrong one: the browser's
+    // own session is not the extension's, so the tab landed on a login page.
+    elements.live.addEventListener('click', event => { event.stopPropagation(); void toggleLive(); });
+    elements.min.addEventListener('click', event => {
       event.stopPropagation();
-      void ask('openLive');
+      elements.panelEl.classList.toggle('min');
+      elements.min.title = elements.panelEl.classList.contains('min') ? 'Restore' : 'Minimise';
     });
+
     draggable(elements.fab);
     draggable(elements.header);
     restorePosition();
@@ -1000,6 +1066,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       // Measured after the panel is laid out, not guessed at from its CSS.
       requestAnimationFrame(clampIntoView);
     } else {
+      // Nothing keeps polling behind a closed panel.
+      closeLive();
       restorePosition();
     }
   }
@@ -1055,8 +1123,137 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     return `<div class="card">
       <div class="row"><span>Awaiting</span><strong>${escapeHtml(pending.map(p => p.analyte).join(', '))}</strong></div>
       ${rows}
-      <small class="hint">Supply these and press Re-check. Everything else fills without them.</small>
+      <small class="hint">Supply these and press Re-check. Everything else populates without them.</small>
     </div>`;
+  }
+
+  /* ==========================================================================
+     How the panel looks
+     --------------------------------------------------------------------------
+     Set by an administrator under Result Filler, Display, and read from there.
+     None of it is adjustable on this panel: the panel is where a result is
+     filled, not where the software is configured, and a bench finding a
+     slider under the Confirm button is a bench about to press the wrong
+     thing.
+
+     Whatever arrives is clamped. Transparency below about .55 lets the page
+     behind compete with the result values, and a figure somebody is about to
+     put in a patient's record is the last thing that should be hard to read.
+     ======================================================================= */
+  const SHEET_MIN = 0.55;
+  const SHEET_MAX = 1;
+
+  function applyDisplay(display) {
+    if (!display || !elements.panelEl) return;
+    const panel = elements.panelEl;
+    const sheet = Math.min(SHEET_MAX, Math.max(SHEET_MIN, Number(display.surfaceOpacity) || 0.82));
+    panel.style.setProperty('--sheet', String(sheet));
+    panel.style.setProperty('--blur', `${Math.min(40, Math.max(0, Number(display.blur) ?? 22))}px`);
+    if (display.accent) panel.style.setProperty('--accent', String(display.accent));
+    if (display.headerColour) panel.style.setProperty('--header', String(display.headerColour));
+    if (display.fontScale) {
+      const scale = Math.min(1.3, Math.max(0.85, Number(display.fontScale) || 1));
+      panel.style.setProperty('--scale', String(scale));
+    }
+    if (display.fontFamily) panel.style.setProperty('--font', String(display.fontFamily));
+  }
+
+  /* ==========================================================================
+     The live transmissions
+     --------------------------------------------------------------------------
+     Read only, by construction. It lists what the analysers have sent and
+     says nothing that could change a link: there is no fetch, no start, no
+     stop and no setting here, because a result-entry form is not where a
+     transmission should be reconfigured.
+
+     Polled only while it is open, and the timer is cleared the moment it
+     closes, so a panel sitting idle on a page costs nothing.
+     ======================================================================= */
+  let liveTimer = null;
+  let liveCursor = 0;
+  let liveLinkId = '';
+  let liveRows = [];
+
+  async function toggleLive() {
+    const showing = !elements.liveWrap.classList.contains('hidden');
+    if (showing) { closeLive(); return; }
+    elements.panelEl.classList.remove('min');
+    elements.liveWrap.classList.remove('hidden');
+    elements.live.title = 'Close live transmissions';
+
+    if (!liveRows.length) {
+      const answer = await ask('liveLinks');
+      if (!answer.ok) {
+        elements.liveWrap.innerHTML = `<div class="msg err">${escapeHtml(answer.error)}</div>`;
+        return;
+      }
+      liveRows = answer.data || [];
+    }
+    if (!liveRows.length) {
+      elements.liveWrap.innerHTML = '<div class="msg">No analyser link is configured.</div>';
+      return;
+    }
+    // The analyser this form's results came from, where that is known.
+    const fromHere = state.verdict?.transmissions?.[0]?.linkId;
+    liveLinkId = String(fromHere && liveRows.some(r => r.id === fromHere) ? fromHere : liveRows[0].id);
+    liveCursor = 0;
+    renderLive([], null);
+    await pollLive();
+    liveTimer = setInterval(() => { void pollLive(); }, 2500);
+  }
+
+  function closeLive() {
+    elements.liveWrap.classList.add('hidden');
+    elements.live.title = 'Live transmissions';
+    if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+  }
+
+  async function pollLive() {
+    if (!liveLinkId) return;
+    const answer = await ask('liveEvents', { linkId: liveLinkId, after: liveCursor });
+    if (!answer.ok) { renderLive([], null, answer.error); return; }
+    liveCursor = answer.data.cursor ?? liveCursor;
+    renderLive(answer.data.events ?? [], answer.data.link, null, true);
+  }
+
+  const seenEvents = [];
+
+  function renderLive(events, link, error, append) {
+    if (!append) seenEvents.length = 0;
+    for (const event of events) seenEvents.push(event);
+    // The newest at the top, and a bounded list: a busy analyser would
+    // otherwise grow this without end while the panel sits open.
+    while (seenEvents.length > 120) seenEvents.shift();
+
+    const options = liveRows.map(row =>
+      `<option value="${row.id}"${String(row.id) === liveLinkId ? ' selected' : ''}>${escapeHtml(row.name)}</option>`).join('');
+    const body = error
+      ? `<div class="msg err">${escapeHtml(error)}</div>`
+      : !seenEvents.length
+        ? '<div class="msg">Nothing has arrived yet. This updates as the analyser transmits.</div>'
+        : `<ul class="feed">${[...seenEvents].reverse().map(event => `
+            <li class="${liveTone(event.level)}"><b>${escapeHtml(String(event.at ?? '').slice(11, 19) || '--:--:--')}</b>
+            <span>${escapeHtml(event.text)}</span></li>`).join('')}</ul>`;
+
+    elements.liveWrap.innerHTML = `
+      <div class="lvhd">
+        <select class="lvpick" aria-label="Analyser">${options}</select>
+        <span class="lvstate">${escapeHtml(link?.state ? String(link.state) : 'live')}</span>
+      </div>
+      ${body}`;
+    elements.liveWrap.querySelector('.lvpick')?.addEventListener('change', event => {
+      liveLinkId = event.target.value;
+      liveCursor = 0;
+      seenEvents.length = 0;
+      void pollLive();
+    });
+  }
+
+  function liveTone(level) {
+    if (level === 'error') return 'err';
+    if (level === 'warn') return 'warn';
+    if (level === 'ok' || level === 'in') return 'ok';
+    return '';
   }
 
   function flagTone(flag) {
@@ -1217,7 +1414,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         <button class="btn ghost" data-action="options">Settings</button>
       </div>`);
     }
-    buttons.push('<p class="note">Fills the form only. Review, save and authorise as usual.</p>');
+    buttons.push('<p class="note">Populates the form only. Review, save and authorise as usual.</p>');
 
     elements.footer.innerHTML = buttons.join('\n');
     wireFooter();
@@ -1255,6 +1452,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     // The rules for recognising an identifier come from SECHLIMS, so the page
     // and the server can never disagree about what a barcode looks like.
     if (response.data.detection) detectionRules = response.data.detection;
+    // How the panel looks, as an administrator set it.
+    if (response.data.display) applyDisplay(response.data.display);
     // A sign-out carries no name, and keeping the last one would have the
     // panel ask for a sign-in under the name of whoever signed out.
     session = response.data.signedIn === false
@@ -1381,7 +1580,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         fillUid: plan.fillUid, filled: 0, skipped: entries.length, abandoned: false,
         failures: unresolvedRequired.map(entry => `${entry.label}: ${entry.reason}`),
       });
-      state.error = `Stopped before filling anything: ${unresolvedRequired.map(e => e.label).join(', ')} could not be found on this form (${unresolvedRequired[0].reason}).`;
+      state.error = `Stopped before populating anything: ${unresolvedRequired.map(e => e.label).join(', ')} could not be found on this form (${unresolvedRequired[0].reason}).`;
       render();
       return;
     }
@@ -1438,14 +1637,14 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     if (occupied.length && !overwrite && policy === 'confirm') {
       state.held = occupied;
       state.heldPlan = { plan, filled, overwritten, failures };
-      state.notice = `${filled} field(s) filled.`;
+      state.notice = `${filled} field(s) populated.`;
       render();
       return;
     }
 
     const skipped = (occupied.length && !overwrite && policy === 'never') ? occupied.length : 0;
     await report(plan, filled, skipped + failures.length, overwritten, failures);
-    state.notice = `${filled} field(s) filled${skipped ? `, ${skipped} left as they were` : ''}${failures.length ? `, ${failures.length} not filled` : ''}.`
+    state.notice = `${filled} field(s) populated${skipped ? `, ${skipped} left as they were` : ''}${failures.length ? `, ${failures.length} not populated` : ''}.`
       + `${worked.length ? ` ${worked.join(', ')} calculated, not measured.` : ''}`
       + `${unverified.length ? ` ${unverified.length} field(s) state no unit on this form. Check ${unverified.slice(0, 4).join(', ')}.` : ''}`
       + ' Review and save as usual.';
@@ -1499,7 +1698,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
           : `#${CSS.escape(selector)}`;
         const found = Array.from(document.querySelectorAll(query)).filter(isFillable);
         if (found.length === 1) return { element: found[0], reason: null };
-        if (found.length > 1) return { element: null, reason: `${found.length} fields match that selector, so none was filled` };
+        if (found.length > 1) return { element: null, reason: `${found.length} fields match that selector, so none was populated` };
         return { element: null, reason: 'no field matches that selector' };
       }
       // Everything else is a name on the page, which the scanner already read.
@@ -1528,7 +1727,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       else context.failures.push(`${entry.label}: this field would not take the value`);
     }
     await report(context.plan, filled, context.failures.length, overwritten, context.failures);
-    state.notice = `${filled} field(s) filled, ${overwritten} overwritten. Review and save as usual.`;
+    state.notice = `${filled} field(s) populated, ${overwritten} overwritten. Review and save as usual.`;
     state.held = []; state.heldPlan = null;
     render();
   }
@@ -1609,7 +1808,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     } else {
       const identifier = primaryIdentifier();
       state.standBy = {
-        title: 'Nothing to fill on this page',
+        title: 'Nothing to populate on this page',
         tone: '',
         text: state.scan.fields.length
           ? `No form is configured for this address, though the page offers ${state.scan.fields.length} result field(s)`

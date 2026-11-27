@@ -148,7 +148,22 @@ export const ANALYTE_DICTIONARY: AnalyteEntry[] = [
   { canonical: 'ESR', discipline: 'haematology', aliases: ['ERYTHROCYTE SEDIMENTATION RATE', 'SED RATE'] },
 
   /* ---- Chemistry, as the laboratory's analysers and LHIMS name it ------- */
-  { canonical: 'UREA', discipline: 'chemistry', aliases: ['BUN', 'BLOOD UREA', 'BLOOD UREA NITROGEN', 'UREA NITROGEN', 'SERUM UREA'] },
+  /*
+   * Urea and urea nitrogen are two measurements, not two words.
+   *
+   * Urea is the whole molecule; BUN counts only its two nitrogen atoms, and
+   * the same specimen reads 21.4 mg/dL as one and 10.0 as the other. Listed
+   * as synonyms, a BUN reading would be placed in a box labelled UREA and
+   * filled at 47 per cent of the right figure, which looks entirely
+   * plausible on a renal panel.
+   *
+   * "Blood urea" is urea, as the word says. Anything naming nitrogen is BUN.
+   * A laboratory that genuinely reports urea from a BUN assay can say so by
+   * adding the name itself, which is then a decision somebody made rather
+   * than a default nobody saw.
+   */
+  { canonical: 'UREA', discipline: 'chemistry', aliases: ['BLOOD UREA', 'SERUM UREA', 'UREA SERUM', 'PLASMA UREA'] },
+  { canonical: 'BUN', discipline: 'chemistry', aliases: ['UREA NITROGEN', 'BLOOD UREA NITROGEN', 'SERUM UREA NITROGEN'] },
   { canonical: 'CREATININE', discipline: 'chemistry', aliases: ['CREA', 'CRE', 'CREAT', 'SERUM CREATININE'] },
   { canonical: 'SODIUM', discipline: 'chemistry', aliases: ['NA', 'NA+', 'SERUM SODIUM'] },
   { canonical: 'POTASSIUM', discipline: 'chemistry', aliases: ['K', 'K+', 'SERUM POTASSIUM'] },
@@ -166,9 +181,24 @@ export const ANALYTE_DICTIONARY: AnalyteEntry[] = [
   { canonical: 'AST', discipline: 'chemistry', aliases: ['SGOT', 'GOT', 'ASPARTATE AMINOTRANSFERASE', 'ASPARTATE TRANSAMINASE'] },
   { canonical: 'GGT', discipline: 'chemistry', aliases: ['GAMMA GT', 'GAMMA GLUTAMYLTRANSFERASE', 'GAMMA GLUTAMYL TRANSFERASE', 'GAMMA GLUTAMYL TRANSPEPTIDASE'] },
   { canonical: 'ALP', discipline: 'chemistry', aliases: ['ALK PHOS', 'ALKALINE PHOSPHATASE'] },
-  { canonical: 'TOTAL BILIRUBIN', discipline: 'chemistry', aliases: ['TBIL', 'T BIL', 'TBILI', 'BILIRUBIN TOTAL', 'BIL T'] },
-  { canonical: 'DIRECT BILIRUBIN', discipline: 'chemistry', aliases: ['DBIL', 'D BIL', 'DBILI', 'BILIRUBIN DIRECT', 'CONJUGATED BILIRUBIN', 'BIL D'] },
-  { canonical: 'INDIRECT BILIRUBIN', discipline: 'chemistry', aliases: ['IBIL', 'I BIL', 'IBILI', 'BILIRUBIN INDIRECT', 'UNCONJUGATED BILIRUBIN'] },
+  /*
+   * The bilirubins, written every way an analyser writes them.
+   *
+   * A machine sending "IndBil" was understood by nothing, so an indirect
+   * bilirubin arrived and no box took it. The short forms were all there —
+   * IBIL, I BIL — but not the run-together word, and a laboratory should not
+   * have to teach the system a spelling this ordinary.
+   */
+  { canonical: 'TOTAL BILIRUBIN', discipline: 'chemistry', aliases: [
+    'TBIL', 'T BIL', 'TBILI', 'BILIRUBIN TOTAL', 'BIL T', 'TOTBIL', 'TOT BIL', 'TOTAL BILI', 'BILI TOTAL',
+    'TOTAL BIL', 'BIL TOTAL', 'TBILIRUBIN', 'SERUM BILIRUBIN TOTAL'] },
+  { canonical: 'DIRECT BILIRUBIN', discipline: 'chemistry', aliases: [
+    'DBIL', 'D BIL', 'DBILI', 'BILIRUBIN DIRECT', 'CONJUGATED BILIRUBIN', 'BIL D', 'DIRBIL', 'DIR BIL',
+    'DIRECT BILI', 'BILI DIRECT', 'DIRECT BIL', 'BIL DIRECT', 'CONJ BILIRUBIN', 'CONJ BIL', 'DBILIRUBIN'] },
+  { canonical: 'INDIRECT BILIRUBIN', discipline: 'chemistry', aliases: [
+    'IBIL', 'I BIL', 'IBILI', 'BILIRUBIN INDIRECT', 'UNCONJUGATED BILIRUBIN', 'INDBIL', 'IND BIL',
+    'INDIRECT BILI', 'BILI INDIRECT', 'INDIRECT BIL', 'BIL INDIRECT', 'UNCONJ BILIRUBIN', 'UNCONJ BIL',
+    'IBILIRUBIN', 'INDIR BIL'] },
   { canonical: 'GLUCOSE', discipline: 'chemistry', aliases: ['GLU', 'BLOOD SUGAR', 'FBS', 'RBS', 'FASTING BLOOD SUGAR', 'RANDOM BLOOD SUGAR', 'BLOOD GLUCOSE'] },
   { canonical: 'URIC ACID', discipline: 'chemistry', aliases: ['UA', 'URATE', 'SERUM URIC ACID'] },
   { canonical: 'TOTAL CHOLESTEROL', discipline: 'chemistry', aliases: ['CHOL', 'TC', 'CHOLESTEROL', 'SERUM CHOLESTEROL'] },

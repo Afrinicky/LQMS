@@ -136,3 +136,86 @@ export function saveReportingPrecision(getDb: DbGetter, rules: Record<string, un
   setPrecisionOverrides(next);
   return precisionOverrides();
 }
+
+
+/* ============================================================================
+   How the Result Filler looks
+   ----------------------------------------------------------------------------
+   The panel is an operational surface. Nothing on it is adjustable there,
+   because a bench that finds a slider under the Confirm button is a bench
+   about to press the wrong thing. Appearance is set here, once, by an
+   administrator, and every panel reads it.
+
+   Transparency is clamped on both sides. Below about .55 the page behind
+   starts competing with the result values, and a figure somebody is about to
+   put in a patient's record is the last thing that should be hard to read.
+   ========================================================================= */
+const DISPLAY_KEY = 'filler.display';
+
+export interface FillerDisplay {
+  /** 0.55 to 1. How opaque the panel's surface is over the page. */
+  surfaceOpacity: number;
+  /** 0 to 40 pixels of background blur behind it. */
+  blur: number;
+  /** The title bar. */
+  headerColour: string;
+  /** Buttons and the focus ring. */
+  accent: string;
+  /** 0.85 to 1.3 against the panel's own type scale. */
+  fontScale: number;
+  /** Empty means the system's own interface font. */
+  fontFamily: string;
+}
+
+export const DEFAULT_FILLER_DISPLAY: FillerDisplay = {
+  surfaceOpacity: 0.82,
+  blur: 22,
+  headerColour: '#16284B',
+  accent: '#1B3A6B',
+  fontScale: 1,
+  fontFamily: '',
+};
+
+const COLOUR = /^#[0-9A-Fa-f]{6}$/;
+
+function clamp(value: unknown, low: number, high: number, fallback: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(high, Math.max(low, n));
+}
+
+function readDisplay(db: DB): FillerDisplay {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(DISPLAY_KEY) as { value: string } | undefined;
+    if (!row?.value) return { ...DEFAULT_FILLER_DISPLAY };
+    return normaliseDisplay(JSON.parse(row.value));
+  } catch {
+    return { ...DEFAULT_FILLER_DISPLAY };
+  }
+}
+
+export function normaliseDisplay(input: Partial<FillerDisplay> | null | undefined): FillerDisplay {
+  const value = input ?? {};
+  return {
+    surfaceOpacity: clamp(value.surfaceOpacity, 0.55, 1, DEFAULT_FILLER_DISPLAY.surfaceOpacity),
+    blur: Math.round(clamp(value.blur, 0, 40, DEFAULT_FILLER_DISPLAY.blur)),
+    headerColour: COLOUR.test(String(value.headerColour ?? '')) ? String(value.headerColour) : DEFAULT_FILLER_DISPLAY.headerColour,
+    accent: COLOUR.test(String(value.accent ?? '')) ? String(value.accent) : DEFAULT_FILLER_DISPLAY.accent,
+    fontScale: clamp(value.fontScale, 0.85, 1.3, DEFAULT_FILLER_DISPLAY.fontScale),
+    // A font the bench computer does not have falls back to the system's own,
+    // so an unknown name costs nothing.
+    fontFamily: String(value.fontFamily ?? '').trim().slice(0, 120),
+  };
+}
+
+export function currentFillerDisplay(getDb: DbGetter): FillerDisplay {
+  try { return readDisplay(getDb()); } catch { return { ...DEFAULT_FILLER_DISPLAY }; }
+}
+
+export function saveFillerDisplay(getDb: DbGetter, input: Partial<FillerDisplay>): FillerDisplay {
+  const next = normaliseDisplay(input);
+  getDb().prepare(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`)
+    .run(DISPLAY_KEY, JSON.stringify(next));
+  return next;
+}
