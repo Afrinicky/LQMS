@@ -200,8 +200,18 @@ export function mergePatient(options: {
   out.sex = pick('sex', [['manual', manualSex], ['lis', lisSex], ['analyser', analyserSex]]);
 
   const lisAge = readAge(lis.age);
+  const analyserAge = readAge(analyser.age);
+  /*
+   * An age the analyser was given is kept and used — many are told the age at
+   * the bench, and it is the only one there is when the register has no date
+   * of birth. Where both state one and they differ, the register is taken and
+   * the disagreement is reported, as for any other detail.
+   */
+  if (lisAge !== null && analyserAge !== null && lisAge !== analyserAge) {
+    out.conflicts.push({ field: 'age', lis: String(lisAge), analyser: String(analyserAge) });
+  }
   const lisBirth = readBirthDate(lis.birthDate, lisAge, specimen);
-  const analyserBirth = readBirthDate(analyser.birthDate, readAge(analyser.age), specimen);
+  const analyserBirth = readBirthDate(analyser.birthDate, analyserAge, specimen);
   const manualBirth = readBirthDate(manual.birthDate, readAge(manual.age), specimen);
   if (lisBirth.date && analyserBirth.date && lisBirth.date !== analyserBirth.date) {
     out.conflicts.push({ field: 'birthDate', lis: lisBirth.date, analyser: analyserBirth.date });
@@ -227,9 +237,19 @@ export function mergePatient(options: {
       out.notes.push(`The page shows ${lisAge}; at the specimen date the patient was ${computed}. `
         + 'The specimen date is used.');
     }
+    /*
+     * A date of birth outranks any stated age, so an analyser's own figure is
+     * not used here — but a real disagreement with it is worth saying, since
+     * one of the two records belongs to somebody else. A year either way is
+     * ordinary rounding and is passed over.
+     */
+    if (analyserAge !== null && Math.abs(analyserAge - computed) > 1) {
+      out.notes.push(`The analyser was given an age of ${analyserAge}; the date of birth gives ${computed} `
+        + 'at the specimen date. The date of birth is used.');
+    }
   } else {
     out.age = pick('age', [
-      ['manual', readAge(manual.age)], ['lis', lisAge], ['analyser', readAge(analyser.age)],
+      ['manual', readAge(manual.age)], ['lis', lisAge], ['analyser', analyserAge],
     ]);
     if (out.age !== null && !specimen) {
       out.notes.push('No date of birth, so the age is the one stated rather than the age at the specimen.');

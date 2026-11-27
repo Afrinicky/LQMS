@@ -8794,6 +8794,29 @@ CREATE INDEX IF NOT EXISTS idx_rf_devices_state ON rf_devices(state);
 -- This is the whole of the extension's knowledge of a form, held as
 -- configuration so another analyser, another form or another browser-based LIS
 -- is supported by adding a row rather than by shipping a new extension.
+-- The formulae for parameters no analyser measures: eGFR, a urea/creatinine
+-- ratio, an anion gap. The built-in catalogue is in code; this table holds
+-- only what a laboratory changed, so an untouched installation has none.
+CREATE TABLE IF NOT EXISTS rf_formulas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  formula_key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  aliases TEXT,                                 -- JSON: other names a form uses
+  unit TEXT,
+  inputs TEXT,                                  -- JSON: [{name, analyte, unit}]
+  needs TEXT,                                   -- JSON: ['age','sex','weight']
+  expression TEXT NOT NULL,
+  valid_when TEXT,                              -- a guard that must hold
+  invalid_note TEXT,                            -- why it was not reported
+  formula_group TEXT,                           -- one member active at a time
+  is_active INTEGER NOT NULL DEFAULT 1,
+  -- A built-in cannot be deleted outright: the catalogue would put it back on
+  -- the next start. Marked removed instead, and restorable.
+  is_deleted INTEGER NOT NULL DEFAULT 0,
+  source TEXT,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS rf_adapters (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   adapter_code TEXT NOT NULL UNIQUE,

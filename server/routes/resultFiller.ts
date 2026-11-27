@@ -46,6 +46,9 @@ import {
 } from '../services/identityRules.js';
 import { MAX_DECIMALS, decimalsFor } from '../../shared/constants/reportingPrecision.js';
 import { mergePatient, type DemographicInput, type PatientContext } from '../../shared/constants/patientContext.js';
+import { calculate, type CalculationOutcome } from '../../shared/constants/calculationEngine.js';
+import { evaluateFormula } from '../../shared/constants/formulaEngine.js';
+import { allFormulas, checkDraft, isBuiltIn, removeFormula, restoreFormula, saveFormula } from '../services/clinicalFormulaStore.js';
 import {
   DEFAULT_IDENTITY_RULES, IDENTITY_RULE_HINTS, IDENTITY_RULE_LABELS,
 } from '../../shared/constants/identity.js';
@@ -151,6 +154,56 @@ function patientFor(body: any, transmission: { demographics: any; instrumentRunA
     manual: (body?.manualDemographics ?? null) as DemographicInput | null,
     specimenDate: transmission?.instrumentRunAt ?? transmission?.receivedAt ?? null,
   });
+}
+
+/**
+ * The parameters this specimen carries that nobody measured.
+ *
+ * Run before the fill is planned, and the results are then added to the
+ * transmission's own readings — so a calculated parameter is matched to its
+ * box, converted to the box's unit and written at its reporting precision by
+ * exactly the same code as a measured one. There is no second path for a
+ * calculated result to be wrong in.
+ */
+function derive(transmission: any, patient: PatientContext, body: any): CalculationOutcome {
+  const manual: Record<string, number> = {};
+  for (const [name, raw] of Object.entries((body?.manualInputs ?? {}) as Record<string, unknown>)) {
+    const value = Number(raw);
+    if (Number.isFinite(value)) manual[String(name).slice(0, 40)] = value;
+  }
+  // Whatever the analyser measured is never calculated a second time.
+  const measured = new Set<string>();
+  for (const reading of transmission?.readings ?? []) {
+    const key = analyteKey(reading.analyte ?? reading.code ?? '');
+    if (key) measured.add(key);
+  }
+  try {
+    return calculate({
+      formulas: allFormulas(),
+      readings: transmission?.readings ?? [],
+      patient,
+      manual,
+      measured,
+    });
+  } catch {
+    return { results: [], pending: [] };
+  }
+}
+
+/** A calculated result, in the shape the planner already understands. */
+function asReadings(outcome: CalculationOutcome) {
+  return outcome.results.map(result => ({
+    code: result.analyte,
+    analyte: result.analyte,
+    value: result.unroundedValue,
+    unit: result.unit,
+    flag: null,
+    referenceRange: null,
+    altUnit: null,
+    altFactor: null,
+    calculated: true,
+    formulaKey: result.formulaKey,
+  }));
 }
 
 function candidatesFrom(body: any): IdentifierCandidate[] {
@@ -364,7 +417,18 @@ export function resultFillerRoutes() {
       corroborated: verdict.corroborated,
       // The patient, from the page and the transmission together, so the
       // panel can show what is known and what a calculation would still need.
-      patient: patientFor(req.body, verdict.transmissions[0] ?? null),
+      patient: (() => patientFor(req.body, verdict.transmissions[0] ?? null))(),
+      // What would be worked out from this transmission, and what any of it
+      // is still waiting for, so the bench can supply it before filling.
+      ...(() => {
+        const first = verdict.transmissions[0];
+        if (!first) return { calculated: [], pendingCalculations: [] };
+        const outcome = derive(first, patientFor(req.body, first), req.body);
+        return {
+          calculated: outcome.results.map(r => ({ analyte: r.analyte, value: r.value, unit: r.unit, formulaKey: r.formulaKey })),
+          pendingCalculations: outcome.pending,
+        };
+      })(),
       tried,
       scan: {
         identifiers,
@@ -442,8 +506,19 @@ export function resultFillerRoutes() {
     let offered = 0;
     let unmatched: unknown[] = [];
 
+    /*
+     * The patient, then the parameters nobody measured, then the plan.
+     *
+     * The order matters: a calculated parameter joins the transmission's own
+     * readings before anything is matched, so it reaches its box by the same
+     * route a measured one does and is converted and rounded the same way.
+     */
+    const patient = patientFor(req.body, transmission);
+    const derived = derive(transmission, patient, req.body);
+    const withDerived = { ...transmission, readings: [...transmission.readings, ...asReadings(derived)] };
+
     if (autoDetect) {
-      const plan = planFromScan(transmission, detectedFields, {
+      const plan = planFromScan(withDerived, detectedFields, {
         fields: mappings,
         aliases: aliasIndex(db, adapter.id),
         threshold: bounded(req.body?.threshold, MATCH_FILL_THRESHOLD, 55, 100),
@@ -467,6 +542,11 @@ export function resultFillerRoutes() {
       payload = {
         mode: 'detected',
         assignments: plan.assignments,
+        // What was worked out rather than measured, with the equation and the
+        // inputs behind each, and what is still waiting for something.
+        calculated: derived.results,
+        pendingCalculations: derived.pending,
+        patient,
         // Held back because the form's unit contradicts the analyser's, with
         // the reason — so a box left alone is as visible as one that filled.
         unitReview: plan.unitReview,
@@ -478,17 +558,14 @@ export function resultFillerRoutes() {
         overwritePolicy: adapter.overwrite_policy,
       };
     } else {
-      const plan = buildPlan(adapter, mappings, transmission);
+      const plan = buildPlan(adapter, mappings, withDerived);
       if (!plan.fields.length) {
         return res.status(409).json({ error: 'Nothing in this transmission maps to a field on this form. Check the field mappings for this adapter.', status: 'no_results' });
       }
       offered = plan.fields.length;
       unmatched = plan.unmatched;
-      payload = { mode: 'configured', ...plan };
+      payload = { mode: 'configured', ...plan, calculated: derived.results, pendingCalculations: derived.pending, patient };
     }
-
-    const patient = patientFor(req.body, transmission);
-    payload.patient = patient;
 
     const fillUid = uuid();
     const inserted = db.prepare(`INSERT INTO rf_fills
@@ -694,6 +771,58 @@ export function resultFillerRoutes() {
     } catch (error) {
       res.status(400).json({ error: (error as Error).message });
     }
+  });
+
+  /* ==========================================================================
+     Calculated parameters
+     --------------------------------------------------------------------------
+     The formulae for parameters no analyser measures. Each declares the unit
+     its equation was written for, so whatever unit a machine reports in, the
+     equation is fed the number it expects.
+     ======================================================================== */
+  router.get('/formulas', requirePermission(F, 'view'), (_req, res) => {
+    res.json({
+      formulas: allFormulas().map(formula => ({ ...formula, builtIn: isBuiltIn(formula.key) })),
+    });
+  });
+
+  router.put('/formulas/:key', requirePermission(F, 'edit'), (req, res) => {
+    try {
+      res.json({ formula: saveFormula({ ...(req.body ?? {}), key: String(req.params.key) }) });
+    } catch (error) { res.status(400).json({ error: (error as Error).message }); }
+  });
+
+  router.post('/formulas', requirePermission(F, 'edit'), (req, res) => {
+    try {
+      res.status(201).json({ formula: saveFormula((req.body ?? {}) as any) });
+    } catch (error) { res.status(400).json({ error: (error as Error).message }); }
+  });
+
+  router.delete('/formulas/:key', requirePermission(F, 'void_archive'), (req, res) => {
+    try { removeFormula(String(req.params.key)); res.json({ ok: true }); }
+    catch (error) { res.status(400).json({ error: (error as Error).message }); }
+  });
+
+  router.post('/formulas/:key/restore', requirePermission(F, 'edit'), (req, res) => {
+    const formula = restoreFormula(String(req.params.key));
+    if (!formula) return res.status(404).json({ error: 'That is not one of the formulae this system ships with.' });
+    res.json({ formula });
+  });
+
+  /** Try a formula against figures somebody types in, before it is saved. */
+  router.post('/formulas/try', requirePermission(F, 'view'), (req, res) => {
+    const draft = (req.body?.formula ?? {}) as any;
+    const verdict = checkDraft(draft);
+    if (!verdict.ok) return res.status(400).json({ error: verdict.error });
+    const values: Record<string, number> = {};
+    for (const [name, raw] of Object.entries((req.body?.values ?? {}) as Record<string, unknown>)) {
+      const value = Number(raw);
+      if (Number.isFinite(value)) values[String(name)] = value;
+    }
+    const outcome = evaluateFormula(String(draft.expression ?? ''), values);
+    res.json(outcome.ok
+      ? { ok: true, value: outcome.value, used: outcome.used }
+      : { ok: false, error: outcome.error, missing: outcome.missing ?? [] });
   });
 
   router.get('/adapters', requirePermission(F, 'view'), (_req, res) => {

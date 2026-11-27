@@ -715,6 +715,12 @@
 .row { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
 .row span { color: #64748B; min-width: 74px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; }
 .row strong { font-weight: 650; word-break: break-word; }
+.needrow { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+.needrow span { color: #64748B; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; flex: 1; }
+.needrow input { width: 96px; padding: 5px 7px; font: inherit; font-size: 12px; color: #16202E;
+  border: 1px solid #CBD5E1; border-radius: 7px; background: #fff; }
+.needrow input:focus { outline: 2px solid #2DB7B2; outline-offset: 1px; border-color: #2DB7B2; }
+.hint { display: block; margin-top: 7px; color: #64748B; font-size: 10.5px; }
 .card { background: #fff; border: 1px solid #E2E8F0; border-radius: 11px; padding: 10px 11px; display: flex;
   flex-direction: column; gap: 7px; }
 .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px;
@@ -768,7 +774,13 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
   const state = {
     adapter: null,
     /** What the last scan of the page found. */
-    scan: { identifiers: [], fields: [] },
+    scan: { identifiers: [], fields: [], demographics: {} },
+    /**
+     * Patient details typed in here because nothing else holds them — a
+     * weight for a creatinine clearance, an age the register never recorded.
+     * They last as long as the panel is open and are never saved.
+     */
+    manualInputs: {},
     verdict: null,
     busy: false,
     open: false,
@@ -985,6 +997,35 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     return `<div class="row"><span>Patient details</span><strong>${escapeHtml(parts.join(' · '))}${conflict}</strong></div>`;
   }
 
+  /*
+   * A calculation that cannot run yet, and what it is waiting for.
+   *
+   * A patient detail nobody holds can be supplied here and the calculation
+   * then completes. Everything else fills meanwhile — nothing waits on this.
+   * A missing RESULT is not asked for: that is a parameter the analyser did
+   * not send, and typing one in would put a number nobody measured into a
+   * patient's record.
+   */
+  const NEED_LABELS = { age: 'Age in years', sex: 'Sex', weight: 'Weight in kg', height: 'Height in cm' };
+
+  function pendingBlock() {
+    const pending = (state.verdict?.pendingCalculations || []).filter(p => (p.missingPatient || []).length);
+    if (!pending.length) return '';
+    const wanted = [...new Set(pending.flatMap(p => p.missingPatient || []))];
+    const rows = wanted.map(need => `
+      <label class="needrow">
+        <span>${escapeHtml(NEED_LABELS[need] || need)}</span>
+        <input class="need" data-need="${escapeHtml(need)}" type="${need === 'sex' ? 'text' : 'number'}"
+          value="${escapeHtml(state.manualInputs[need] || '')}"
+          placeholder="${need === 'sex' ? 'M or F' : ''}" />
+      </label>`).join('');
+    return `<div class="card">
+      <div class="row"><span>Awaiting</span><strong>${escapeHtml(pending.map(p => p.analyte).join(', '))}</strong></div>
+      ${rows}
+      <small class="hint">Supply these and press Re-check. Everything else fills without them.</small>
+    </div>`;
+  }
+
   function flagTone(flag) {
     const raw = String(flag ?? '').trim().toUpperCase();
     if (!raw || raw === 'N' || raw === 'NORM' || raw === 'NORMAL' || raw === 'NR') return 'quiet';
@@ -1073,8 +1114,18 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       </div>`);
     }
 
+    parts.push(pendingBlock());
+
     elements.body.innerHTML = parts.join('\n');
     requestAnimationFrame(clampIntoView);
+    for (const box of elements.body.querySelectorAll('.need')) {
+      box.addEventListener('input', event => {
+        const name = event.target.getAttribute('data-need');
+        const value = event.target.value.trim();
+        if (value) state.manualInputs[name] = value;
+        else delete state.manualInputs[name];
+      });
+    }
     elements.body.querySelector('.pick')?.addEventListener('change', event => {
       state.chosenId = event.target.value;
       render();
@@ -1233,6 +1284,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       adapterCode: state.adapter.adapterCode,
       detectedIdentifiers: state.scan.identifiers,
       detectedDemographics: state.scan.demographics || {},
+      manualInputs: state.manualInputs,
       detectedFields: state.scan.fields,
       url: location.href,
       title: document.title,
@@ -1267,6 +1319,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       adapterCode: state.adapter.adapterCode,
       detectedIdentifiers: state.scan.identifiers,
       detectedDemographics: state.scan.demographics || {},
+      manualInputs: state.manualInputs,
       detectedFields: state.scan.fields,
       messageId: state.chosenId || undefined,
       confirmed: Boolean(confirmed),
@@ -1321,6 +1374,16 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
      * once, plainly, rather than listed as an error beside each box.
      */
     const unverified = (plan.unitUnverified || []).map(a => a.fieldLabel || a.analyte);
+    /*
+     * Parameters worked out rather than measured. Named in the notice so a
+     * calculated figure is never mistaken for one the analyser sent.
+     */
+    const worked = (plan.calculated || []).map(c => c.analyte);
+    for (const waiting of plan.pendingCalculations || []) {
+      const wants = [...(waiting.missingResults || []), ...(waiting.missingPatient || [])];
+      if (waiting.note) failures.push(`${waiting.analyte}: ${waiting.note}`);
+      else if (wants.length) failures.push(`${waiting.analyte}: needs ${wants.join(', ')}`);
+    }
     const targets = entries.filter(entry => entry.element);
     const occupied = targets.filter(entry => textOf(entry.element) !== '');
     const free = targets.filter(entry => textOf(entry.element) === '');
@@ -1350,6 +1413,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     const skipped = (occupied.length && !overwrite && policy === 'never') ? occupied.length : 0;
     await report(plan, filled, skipped + failures.length, overwritten, failures);
     state.notice = `${filled} field(s) filled${skipped ? `, ${skipped} left as they were` : ''}${failures.length ? `, ${failures.length} not filled` : ''}.`
+      + `${worked.length ? ` ${worked.join(', ')} calculated, not measured.` : ''}`
       + `${unverified.length ? ` ${unverified.length} field(s) state no unit on this form — check ${unverified.slice(0, 4).join(', ')}.` : ''}`
       + ' Review and save as usual.';
     state.error = failures.length ? failures.join(' · ') : null;

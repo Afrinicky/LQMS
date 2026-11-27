@@ -101,6 +101,27 @@ check('and a calculation is told exactly what it lacks',
   JSON.stringify(missingFor(bare, ['age', 'sex'])) === JSON.stringify(['age', 'sex']));
 check('while what IS known is not reported missing',
   missingFor(whole, ['age', 'sex']).length === 0);
+/*
+ * An age the analyser carries is not thrown away. It is the only age there is
+ * when the register holds no date of birth, and where both state one the
+ * register is taken and the difference reported.
+ */
+const fromAnalyser = mergePatient({ analyser: { age: '54' }, specimenDate: '2026-11-26' });
+check('an age the analyser sent is used when nothing else has one',
+  fromAnalyser.age === 54 && fromAnalyser.sources.age === 'analyser', JSON.stringify(fromAnalyser.age));
+const ageClash = mergePatient({ lis: { age: '60 Year(s)' }, analyser: { age: '54' }, specimenDate: '2026-11-26' });
+check('where the two disagree the register is taken', ageClash.age === 60 && ageClash.sources.age === 'lis');
+check('and the disagreement is reported',
+  ageClash.conflicts.some(c => c.field === 'age'), JSON.stringify(ageClash.conflicts));
+const agreeing = mergePatient({ lis: { age: '60' }, analyser: { age: '60' }, specimenDate: '2026-11-26' });
+check('agreeing ages raise nothing', agreeing.conflicts.length === 0);
+const dated = mergePatient({
+  lis: { birthDate: '05-03-1960', age: '66' }, analyser: { age: '40' }, specimenDate: '2026-11-26',
+});
+check('a date of birth outranks an age the analyser was given', dated.age === 66);
+check('but a wildly different one is said out loud',
+  dated.notes.some(note => note.includes('40')), JSON.stringify(dated.notes));
+
 const typed = mergePatient({ lis: { sex: 'Female' }, manual: { sex: 'Male' }, specimenDate: '2026-11-26' });
 check('a detail entered by hand takes precedence, and is marked as entered',
   typed.sex === 'M' && typed.sources.sex === 'manual');
