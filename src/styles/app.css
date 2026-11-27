@@ -8910,11 +8910,59 @@ button.mw-chip:disabled { cursor: default; opacity: 0.65; }
    headers that read as headers because clicking one selects its whole row or
    column.
    ========================================================================== */
-/* The surface hugs the table, so the focus ring marks the grid rather than
-   the width of the card it sits in. */
-.rg-surface { outline: none; width: max-content; max-width: 100%; border-radius: 4px; }
+/* The surface is the grid's own scroll box, which is what lets the NAMES
+   column and the two date rows stay put while a long month is scrolled. The
+   page used to scroll instead, so the names left the screen at the far end
+   of the month and a shift had to be counted back from the edge. */
+.rg-surface {
+  outline: none; width: 100%; max-height: 68vh; overflow: auto;
+  border-radius: 4px; --rg-head-h: 20px;
+}
 .rg-surface:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .rg-surface .roster-grid { user-select: none; }
+
+/* Frozen rows and column. `border-collapse: collapse` drops the border of a
+   sticky cell in several browsers, so each one carries its edge as an inset
+   shadow instead and the grid stays ruled. */
+.roster-grid thead th, .roster-grid thead td { height: var(--rg-head-h); }
+/* Each head row sticks on its own rather than the whole `thead`: a sticky
+   `thead` is its own stacking context, and the corner cells inside it can
+   then never rise above the frozen names column beside them. The second
+   row's offset is the first row's measured height, set on the surface after
+   it renders — a figure worked out in CSS was a border short and left a
+   hairline through which the names scrolled. */
+.roster-grid thead tr:first-child > * { position: sticky; top: 0; z-index: 3; }
+.roster-grid thead tr:nth-child(2) > * {
+  /* One pixel short of the row above, so the collapsed border between them
+     is covered rather than leaving a hairline for the names to scroll
+     through. Overlapping an edge is invisible; a gap is not. */
+  position: sticky; top: calc(var(--rg-head-h) - 1px); z-index: 3;
+  box-shadow: inset 0 -1px 0 var(--muted);
+}
+.roster-grid tbody td.rg-rowhead {
+  position: sticky; left: 0; z-index: 4;
+  box-shadow: inset -1px 0 0 var(--muted);
+}
+/* The two cells where the frozen head meets the frozen column sit above
+   both, and are written with the same weight as the rule above so they are
+   not out-specified back underneath the names. */
+.roster-grid thead tr > th.rg-monthcell,
+.roster-grid thead tr > th.rg-corner {
+  position: sticky; left: 0; z-index: 6;
+  box-shadow: inset -1px 0 0 var(--muted);
+}
+.roster-grid thead tr > th.rg-corner {
+  top: calc(var(--rg-head-h) - 1px);
+  box-shadow: inset -1px 0 0 var(--muted), inset 0 -1px 0 var(--muted);
+}
+.roster-grid thead tr > th.rg-monthcell { top: 0; }
+
+/* The fill handle, at the corner of a single block. */
+.rg-fill-handle {
+  position: absolute; right: -3px; bottom: -3px; width: 7px; height: 7px;
+  background: #1d4ed8; border: 1px solid #fff; border-radius: 1px;
+  cursor: crosshair; z-index: 2;
+}
 
 /* The selected block is tinted over whatever colour the shift already has,
    so a selection is visible on a painted cell as well as an empty one. */
@@ -8940,5 +8988,25 @@ button.mw-chip:disabled { cursor: default; opacity: 0.65; }
 }
 .rg-code.is-on { border: 2px solid #111; padding: 3px 10px; }
 .rg-erase { background: #fff; color: #111; }
+.rg-divider { width: 1px; height: 20px; background: var(--border); margin: 0 3px; }
 .rg-selection-count { font-size: 12px; color: var(--muted); margin-left: 6px; }
+
+/* The creation form and the two panels on an open roster. */
+.rg-new { margin: 10px 0 14px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2, transparent); }
+.rg-details, .rg-rows { margin: 4px 0 14px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
+.rg-details h4, .rg-rows h4 { margin: 0 0 10px; font-size: 13.5px; }
+.rg-details .rg-codes-label { display: block; margin-top: 12px; font-weight: 600; font-size: 12.5px; }
+.rg-details .rg-codes-label .hint { display: block; font-weight: 400; margin-top: 2px; }
+.rg-codes { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 9px 0 12px; }
+.rg-code-tick { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.rg-code-swatch {
+  display: inline-block; min-width: 26px; padding: 1px 6px; border-radius: 4px;
+  border: 1px solid var(--border-strong); font-weight: 700; font-size: 11px; text-align: center;
+}
+.rg-details-actions { display: flex; gap: 8px; margin-top: 12px; }
+.rg-rows .rg-order { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.rg-rows td { vertical-align: middle; }
+.mp-default { display: block; font-size: 11.5px; color: var(--muted); margin: 2px 0 6px; }
+.mp-tools { display: flex; gap: 6px; align-items: center; }
+.mp-tools .mp-search { flex: 1; }
 .rg-help { font-size: 11.5px; color: var(--muted); margin: 0 0 12px; max-width: 86ch; line-height: 1.5; }
