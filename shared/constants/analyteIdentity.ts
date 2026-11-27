@@ -45,7 +45,18 @@ export const ANALYTE_SYNONYMS: Record<string, string[]> = {
   eosinophils: ['eos', 'eo', 'eosinophils'],
   basophils: ['baso', 'ba', 'basophils'],
   glucose: ['glu', 'gluc', 'glucose'],
-  urea: ['urea', 'bun'],
+  /*
+   * Urea and BUN are NOT synonyms and must never match each other.
+   *
+   * Urea is the whole molecule; blood urea nitrogen counts only its two
+   * nitrogen atoms, and the same specimen reads 21.4 mg/dL as one and 10.0
+   * mg/dL as the other. A BT1500 transmits both, separately, for one sample.
+   * Grouped together, a BUN control reading would be compared against a urea
+   * target and fail by a factor of 2.14 for no reason anybody could see —
+   * or pass when it should not.
+   */
+  urea: ['urea'],
+  bun: ['bun', 'ureanitrogen', 'bloodureanitrogen'],
   creatinine: ['crea', 'creat', 'creatinine'],
   sodium: ['na', 'sodium'],
   potassium: ['k', 'potassium'],

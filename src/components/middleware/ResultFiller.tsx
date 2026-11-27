@@ -409,6 +409,7 @@ function Forms({ adapters, reference, mayEdit, mayRemove, busy, setBusy, onError
   return (
     <>
       <IdentifierFormats {...{ onError, onNotice, mayEdit }} />
+      <ReportingPrecision {...{ onError, onNotice, mayEdit }} />
 
       <Panel
         title="Result-entry forms"
@@ -787,6 +788,116 @@ function IdentifierFormats({ onError, onNotice, mayEdit }: {
           {payload.examples.length > 12 ? ' …' : ''}. A format matching none of them is refused when saved.
         </Note>
       )}
+    </Panel>
+  );
+}
+
+
+/* ============================================================================
+   Reporting precision
+   ----------------------------------------------------------------------------
+   How many decimal places each parameter is written to. An analyser sends
+   every figure its arithmetic produced — albumin as 24.7643 g/L — and no assay
+   measures albumin to four decimal places. The built-in convention applies
+   unless this laboratory reports otherwise.
+   ========================================================================= */
+interface PrecisionPayload {
+  overrides: Record<string, number>;
+  maxDecimals: number;
+  parameters: Array<{ analyte: string; unit: string | null; decimals: number | null }>;
+}
+
+function ReportingPrecision({ onError, onNotice, mayEdit }: {
+  onError: (message: string | null) => void;
+  onNotice: (message: string) => void;
+  mayEdit: boolean;
+}) {
+  const [payload, setPayload] = useState<PrecisionPayload | null>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api<PrecisionPayload>('/result-filler/reporting-precision');
+      setPayload(data);
+      setDraft(Object.fromEntries(Object.entries(data.overrides).map(([k, v]) => [k, String(v)])));
+    } catch { /* the panel simply does not appear */ }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  if (!payload) return null;
+
+  const keyOf = (analyte: string, unit: string | null) => `${analyte.toUpperCase()}|${(unit ?? '').toUpperCase()}`;
+
+  async function save() {
+    setBusy(true); onError(null);
+    try {
+      const overrides: Record<string, number> = {};
+      for (const [key, value] of Object.entries(draft)) {
+        const text = String(value).trim();
+        if (!text) continue;
+        overrides[key] = Number(text);
+      }
+      const saved = await api<{ overrides: Record<string, number> }>(
+        '/result-filler/reporting-precision', { method: 'PUT', body: JSON.stringify({ overrides }) });
+      setPayload(current => (current ? { ...current, overrides: saved.overrides } : current));
+      onNotice('Reporting precision saved. It applies to every fill from now on.');
+      await load();
+    } catch (e) { onError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <Panel
+      title="Reporting precision"
+      subtitle="Decimal places each parameter is written to. Blank follows the standard convention for that unit."
+      actions={mayEdit && (
+        <>
+          <button className="btn ghost" disabled={busy} onClick={() => setDraft({})}>Clear overrides</button>
+          <button className="btn" disabled={busy} onClick={() => void save()}>Save</button>
+        </>
+      )}
+    >
+      {!payload.parameters.length ? <Note>No transmission has arrived yet, so there is nothing to set.</Note> : (
+        <table className="data-table mw-table">
+          <thead>
+            <tr><th>Parameter</th><th>Unit</th><th>Decimal places</th><th>Override</th></tr>
+          </thead>
+          <tbody>
+            {payload.parameters.map(row => {
+              const key = keyOf(row.analyte, row.unit);
+              const override = draft[key] ?? '';
+              return (
+                <tr key={key}>
+                  <td>{row.analyte}</td>
+                  <td>{row.unit ?? '—'}</td>
+                  <td>{row.decimals === null ? 'as received' : row.decimals}</td>
+                  <td>
+                    <input
+                      type="number"
+                      min={0}
+                      max={payload.maxDecimals}
+                      value={override}
+                      disabled={!mayEdit}
+                      placeholder={row.decimals === null ? '—' : String(row.decimals)}
+                      onChange={event => setDraft(current => {
+                        const next = { ...current };
+                        if (!event.target.value.trim()) delete next[key];
+                        else next[key] = event.target.value;
+                        return next;
+                      })}
+                    />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      <Note>
+        The analyser's own figure is kept on the record unchanged; this is only how a result is written into a form.
+        A reading that would round away to zero keeps enough places to remain a number.
+      </Note>
     </Panel>
   );
 }

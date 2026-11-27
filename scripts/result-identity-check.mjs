@@ -162,38 +162,71 @@ const box = Object.fromEntries(plan.assignments.map(a => [a.fieldLabel, a]));
 check('urea is offered for the mmol/L box', Boolean(box.UREA));
 check('and NOT as the mg/dL figure the analyser sent', box.UREA?.value !== sentUrea,
   `${box.UREA?.value} vs sent ${sentUrea}`);
-check('it is the mg/dL reading times the analyser’s own factor',
-  Math.abs(Number(box.UREA.value) - Number(sentUrea) * 0.1665) < 0.01,
-  `${box.UREA.value} vs ${Number(sentUrea) * 0.1665}`);
+check('it is the mg/dL reading times the urea factor, written to one place',
+  Number(box.UREA.value) === Number((Number(sentUrea) * 0.1665).toFixed(1)),
+  `${box.UREA.value} vs ${(Number(sentUrea) * 0.1665).toFixed(1)}`);
+check('and the figure the analyser actually sent is kept beside it',
+  Math.abs(Number(box.UREA.units.unroundedValue) - Number(sentUrea) * 0.1665) < 0.01,
+  String(box.UREA.units.unroundedValue));
 check('which lands inside the range the form prints beside it',
   Number(box.UREA.value) > 1.67 && Number(box.UREA.value) < 8.35, box.UREA.value);
 check('creatinine likewise is not the mg/dL figure', box.CREATININE?.value !== sentCrea);
-check('it is that reading times 88.4',
-  Math.abs(Number(box.CREATININE.value) - Number(sentCrea) * 88.4) < 0.1,
-  `${box.CREATININE.value} vs ${Number(sentCrea) * 88.4}`);
+check('it is that reading times 88.4, written as a whole number',
+  Number(box.CREATININE.value) === Math.round(Number(sentCrea) * 88.4),
+  `${box.CREATININE.value} vs ${Math.round(Number(sentCrea) * 88.4)}`);
 check('and lands inside the form’s own 44 to 106',
   Number(box.CREATININE.value) > 44 && Number(box.CREATININE.value) < 106, box.CREATININE.value);
 check('each conversion says it came from the analyser, not from a guess',
   [box.UREA, box.CREATININE].every(a => a.units.factorSource === 'analyser'));
 check('nothing was held back on this form', plan.unitReview.length === 0);
 
-console.log('\nWhen the arithmetic cannot be had');
-console.log('---------------------------------');
+console.log('\nWhen the analyser publishes no factor of its own');
+console.log('------------------------------------------------');
+/*
+ * Any analyser can be configured to report creatinine in mg/dL or in umol/L,
+ * so whether a reading can be filled must not depend on which machine sent
+ * it. A molar mass is a property of the analyte, and once the analyte is
+ * named it is not a guess.
+ */
 const blind = { ...renalTx, readings: renalTx.readings.map(r => ({ ...r, altUnit: null, altFactor: null })) };
 const blindPlan = planFromScan(blind, [UREA, CREA], { fields: [], aliases: new Map() });
-check('without a published factor, NOTHING is offered', blindPlan.assignments.length === 0,
-  JSON.stringify(blindPlan.assignments.map(a => a.fieldLabel)));
-check('both boxes are held back instead', blindPlan.unitReview.length === 2);
-check('each named as a unit mismatch', blindPlan.unitReview.every(a => a.units.verdict === 'mismatch'));
-check('and each reason names both units',
-  blindPlan.unitReview.every(a => /mg\/dL/.test(a.units.note) && /(mmol|umol)\/L/.test(a.units.note)),
-  JSON.stringify(blindPlan.unitReview.map(a => a.units.note)));
+check('both boxes are still filled, on the analyte rather than the analyser',
+  blindPlan.assignments.length === 2, JSON.stringify(blindPlan.assignments.map(a => a.fieldLabel)));
+check('and nothing is held back', blindPlan.unitReview.length === 0);
+check('each attributed to the analyte\u2019s own molar mass',
+  blindPlan.assignments.every(a => a.units.factorSource === 'analyte' && a.units.basis),
+  JSON.stringify(blindPlan.assignments.map(a => [a.fieldLabel, a.units.factorSource])));
+check('and giving the same answer the analyser\u2019s own factor gave',
+  JSON.stringify(blindPlan.assignments.map(a => a.value).sort())
+  === JSON.stringify(plan.assignments.map(a => a.value).sort()),
+  JSON.stringify([blindPlan.assignments.map(a => a.value), plan.assignments.map(a => a.value)]));
+/*
+ * The safety the old behaviour protected still holds: an analyte nothing is
+ * known about, across dimensions nothing general can bridge, fills nothing.
+ */
+const unknown = { ...renalTx, readings: renalTx.readings.map(r => ({
+  ...r, analyte: 'Widgetase', code: 'WIDG', altUnit: null, altFactor: null })) };
+const unknownPlan = planFromScan(unknown, [
+  { index: 0, label: 'WIDG', unit: 'mmol/L', referenceText: '', current: '', kind: 'text' },
+], { fields: [], aliases: new Map() });
+check('an analyte nothing is known about still fills nothing',
+  unknownPlan.assignments.length === 0 && unknownPlan.unitReview.length === 1,
+  JSON.stringify({ filled: unknownPlan.assignments.length, held: unknownPlan.unitReview.length }));
+const refusal = unknownPlan.unitReview[0];
+check('and is held as a unit mismatch', refusal?.units.verdict === 'mismatch', String(refusal?.units.verdict));
+check('naming the unit it wanted and the unit it got',
+  Boolean(refusal) && refusal.units.note.includes(String(refusal.units.fieldUnit))
+  && refusal.units.note.includes(String(refusal.units.receivedUnit)),
+  String(refusal?.units.note));
 
 console.log('\nWhat must still fill, simply and at once');
 console.log('----------------------------------------');
 const asSent = planFromScan(renalTx, [{ ...UREA, unit: 'mg/dL' }], { fields: [], aliases: new Map() });
-check('a form already asking for mg/dL fills unchanged',
-  asSent.assignments[0]?.value === sentUrea && asSent.assignments[0]?.units.verdict === 'same',
+check('a form already asking for mg/dL converts nothing',
+  asSent.assignments[0]?.units.verdict === 'same', String(asSent.assignments[0]?.units.verdict));
+check('and the reading goes in at its reporting precision, unconverted',
+  asSent.assignments[0]?.value === Number(sentUrea).toFixed(1)
+  && asSent.assignments[0]?.units.unroundedValue === sentUrea,
   JSON.stringify(asSent.assignments[0]?.units));
 const enzymes = named.find(x => x.m.results.some(r => r.code === 'AST'));
 const enzTx = { id: 3, sampleId: enzymes.m.sampleId, demographics: enzymes.d, readings: readingsOf({

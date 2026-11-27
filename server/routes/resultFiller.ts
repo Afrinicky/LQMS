@@ -40,7 +40,11 @@ import {
 } from '../../shared/constants/resultFiller.js';
 import { adapterFields, buildPlan, publicAdapter, seedAdapters, type AdapterRow } from '../services/resultFiller/adapters.js';
 import { transmissionById, verifyIdentifier } from '../services/resultFiller/pending.js';
-import { checkPattern, currentIdentityRules, saveIdentityRules } from '../services/identityRules.js';
+import {
+  checkPattern, currentIdentityRules, saveIdentityRules,
+  currentPrecisionOverrides, saveReportingPrecision,
+} from '../services/identityRules.js';
+import { MAX_DECIMALS, decimalsFor } from '../../shared/constants/reportingPrecision.js';
 import {
   DEFAULT_IDENTITY_RULES, IDENTITY_RULE_HINTS, IDENTITY_RULE_LABELS,
 } from '../../shared/constants/identity.js';
@@ -600,6 +604,45 @@ export function resultFillerRoutes() {
     if (!barcodeCheck.ok) return res.status(400).json({ error: `${IDENTITY_RULE_LABELS.barcode}: ${barcodeCheck.note}` });
 
     res.json({ rules: saveIdentityRules(getDb, { patientId, barcode }) });
+  });
+
+  /* ==========================================================================
+     Reporting precision
+     --------------------------------------------------------------------------
+     How many decimal places each parameter is written to. The built-in
+     convention applies unless the laboratory overrides it.
+     ======================================================================== */
+  router.get('/reporting-precision', requirePermission(F, 'view'), (_req, res) => {
+    /*
+     * The parameters this laboratory has actually received, each with the
+     * precision that would be applied, so an administrator sees the effect
+     * rather than a table of rules in the abstract.
+     */
+    let seen: Array<{ analyte: string; unit: string | null; decimals: number | null }> = [];
+    try {
+      const rows = getDb().prepare(`SELECT parsed_values FROM instrument_messages
+          WHERE COALESCE(parsed_values, '') != '' ORDER BY id DESC LIMIT 200`).all() as any[];
+      const index = new Map<string, { analyte: string; unit: string | null; decimals: number | null }>();
+      for (const row of rows) {
+        for (const value of json<any[]>(row.parsed_values, [])) {
+          const analyte = String(value?.analyte ?? value?.code ?? '').trim();
+          if (!analyte) continue;
+          const unit = value?.unit ? String(value.unit) : null;
+          const key = `${analyte}|${unit ?? ''}`;
+          if (!index.has(key)) index.set(key, { analyte, unit, decimals: decimalsFor(analyte, unit) });
+        }
+      }
+      seen = [...index.values()].sort((a, b) => a.analyte.localeCompare(b.analyte)).slice(0, 120);
+    } catch { seen = []; }
+    res.json({ overrides: currentPrecisionOverrides(), maxDecimals: MAX_DECIMALS, parameters: seen });
+  });
+
+  router.put('/reporting-precision', requirePermission(F, 'edit'), (req, res) => {
+    try {
+      res.json({ overrides: saveReportingPrecision(getDb, (req.body?.overrides ?? {}) as Record<string, unknown>) });
+    } catch (error) {
+      res.status(400).json({ error: (error as Error).message });
+    }
   });
 
   router.get('/adapters', requirePermission(F, 'view'), (_req, res) => {
