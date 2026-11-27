@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Copy, Download, Loader2, MonitorSmartphone, Plus, RefreshCw, ShieldCheck, Trash2,
+  Download, Loader2, MonitorSmartphone, Plus, RefreshCw, Trash2,
 } from 'lucide-react';
 import { api, apiRead, errorText, API_BASE, getToken } from '../../services/api';
 import { usePermissions } from '../../hooks/usePermissions';
@@ -259,30 +259,12 @@ function Install({ overview, adapters, devices, onError, onNotice, setBusy, busy
    Browsers
    ========================================================================= */
 function Browsers({ devices, mayEdit, mayRemove, busy, setBusy, onError, onNotice, reload }: SharedProps & { devices: Device[] }) {
-  const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ label: '', location: '', note: '' });
-  const [issued, setIssued] = useState<{ label: string; code: string } | null>(null);
-
-  async function create() {
-    if (!form.label.trim()) { onError('Name the computer this extension is for.'); return; }
-    setBusy('device'); onError(null);
-    try {
-      const outcome = await api<{ pairingCode: string }>('/result-filler/devices', { method: 'POST', body: JSON.stringify(form) });
-      setIssued({ label: form.label, code: outcome.pairingCode });
-      setForm({ label: '', location: '', note: '' });
-      setAdding(false);
-      await reload();
-    } catch (e) { onError(errorText(e)); }
-    finally { setBusy(null); }
-  }
-
-  async function act(device: Device, action: 'pair' | 'revoke') {
-    if (action === 'revoke' && !window.confirm(`Revoke ${device.label}? The extension on that computer stops working immediately.`)) return;
+  async function revoke(device: Device) {
+    if (!window.confirm(`Revoke ${device.label}? The filler stops working in that browser immediately.`)) return;
     setBusy(`d${device.id}`); onError(null);
     try {
-      const outcome = await api<{ pairingCode?: string }>(`/result-filler/devices/${device.id}/${action}`, { method: 'POST', body: JSON.stringify({}) });
-      if (outcome.pairingCode) setIssued({ label: device.label, code: outcome.pairingCode });
-      else onNotice(`${device.label} was revoked.`);
+      await api(`/result-filler/devices/${device.id}/revoke`, { method: 'POST', body: JSON.stringify({}) });
+      onNotice(`${device.label} was revoked.`);
       await reload();
     } catch (e) { onError(errorText(e)); }
     finally { setBusy(null); }
@@ -297,79 +279,46 @@ function Browsers({ devices, mayEdit, mayRemove, busy, setBusy, onError, onNotic
   }
 
   return (
-    <>
-      {issued && (
-        <Panel title="Pairing code" subtitle={`For ${issued.label}. It works once, and expires in an hour.`} tone="lock">
-          <div className="rf-code">
-            <code>{issued.code}</code>
-            <button className="btn" onClick={() => { void navigator.clipboard?.writeText(issued.code); onNotice('Pairing code copied.'); }}>
-              <Copy size={13} /> Copy
-            </button>
-            <button className="btn ghost" onClick={() => setIssued(null)}>Done</button>
-          </div>
-          <Note>Enter it in the extension’s Settings on that computer. Nothing can be filled until a person also signs in.</Note>
-        </Panel>
+    <Panel
+      title="Browsers"
+      subtitle="Every browser the filler has been used in. Each records itself the first time somebody signs in there."
+    >
+      {!devices.length ? <Note>The filler has not been used in any browser yet.</Note> : (
+        <table className="data-table mw-table">
+          <thead>
+            <tr><th>Browser</th><th>State</th><th>Last used</th><th className="num">Fills</th><th /></tr>
+          </thead>
+          <tbody>
+            {devices.map(device => (
+              <tr key={device.id} className={device.state === 'revoked' ? 'mw-row-off' : undefined}>
+                <td>
+                  <strong><MonitorSmartphone size={12} /> {device.label}</strong>
+                  <span className="mw-sub">{[device.location, device.section_name].filter(Boolean).join(' \u00b7 ') || device.device_code}</span>
+                </td>
+                <td>
+                  <span className={`mw-chip t-${DEVICE_STATE_TONES[device.state] ?? 'idle'}`}>{DEVICE_STATE_LABELS[device.state] ?? device.state}</span>
+                  {device.state === 'revoked' && device.revoke_reason && <span className="mw-sub">{device.revoke_reason}</span>}
+                </td>
+                <td>{when(device.last_seen_at)}</td>
+                <td className="num">{device.fills}</td>
+                <td className="mw-row-actions">
+                  {mayEdit && device.state !== 'revoked' && (
+                    <button className="btn ghost" onClick={() => void revoke(device)} disabled={busy === `d${device.id}`}>Revoke</button>
+                  )}
+                  {mayRemove && device.fills === 0 && (
+                    <button className="btn ghost" onClick={() => void remove(device)} disabled={busy === `d${device.id}`}><Trash2 size={12} /></button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
-
-      <Panel
-        title="Enrolled browsers"
-        subtitle={`A browser may ask ${PRODUCT} for pending results only once an administrator has enrolled it.`}
-        actions={mayEdit && (
-          <button className="btn" onClick={() => setAdding(v => !v)}><Plus size={13} /> Add a browser</button>
-        )}
-      >
-        {adding && (
-          <div className="mw-inset mw-grid">
-            <Field label="Computer" value={form.label} onValue={v => setForm(f => ({ ...f, label: v }))} placeholder="Haematology bench 1" />
-            <Field label="Where it is" value={form.location} onValue={v => setForm(f => ({ ...f, location: v }))} placeholder="Main laboratory" />
-            <Field label="Note" value={form.note} onValue={v => setForm(f => ({ ...f, note: v }))} wide />
-            <div className="mw-actions">
-              <button className="btn" onClick={() => void create()} disabled={busy === 'device'}>
-                {busy === 'device' ? <Loader2 size={13} className="spin" /> : <ShieldCheck size={13} />} Issue a pairing code
-              </button>
-              <button className="btn ghost" onClick={() => setAdding(false)}>Cancel</button>
-            </div>
-          </div>
-        )}
-
-        {!devices.length ? <Note>No browser has been enrolled yet.</Note> : (
-          <table className="data-table mw-table">
-            <thead>
-              <tr><th>Computer</th><th>Browser</th><th>State</th><th>Last seen</th><th className="num">Fills</th><th /></tr>
-            </thead>
-            <tbody>
-              {devices.map(device => (
-                <tr key={device.id} className={device.state === 'revoked' ? 'mw-row-off' : undefined}>
-                  <td>
-                    <strong><MonitorSmartphone size={12} /> {device.label}</strong>
-                    <span className="mw-sub">{[device.location, device.section_name].filter(Boolean).join(' · ') || device.device_code}</span>
-                  </td>
-                  <td>{device.browser ?? '—'}</td>
-                  <td>
-                    <span className={`mw-chip t-${DEVICE_STATE_TONES[device.state] ?? 'idle'}`}>{DEVICE_STATE_LABELS[device.state] ?? device.state}</span>
-                    {device.state === 'pending' && device.pairing_code && <span className="mw-sub">Code issued, not yet used</span>}
-                    {device.state === 'revoked' && device.revoke_reason && <span className="mw-sub">{device.revoke_reason}</span>}
-                  </td>
-                  <td>{when(device.last_seen_at)}</td>
-                  <td className="num">{device.fills}</td>
-                  <td className="mw-row-actions">
-                    {mayEdit && device.state !== 'revoked' && (
-                      <>
-                        <button className="btn ghost" onClick={() => void act(device, 'pair')} disabled={busy === `d${device.id}`}>New code</button>
-                        <button className="btn ghost" onClick={() => void act(device, 'revoke')} disabled={busy === `d${device.id}`}>Revoke</button>
-                      </>
-                    )}
-                    {mayRemove && device.fills === 0 && (
-                      <button className="btn ghost" onClick={() => void remove(device)} disabled={busy === `d${device.id}`}><Trash2 size={12} /></button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </Panel>
-    </>
+      <Note>
+        A browser is recorded so every fill names the machine as well as the person. Revoking one stops the filler
+        working there until somebody signs in again on a browser that has not been revoked.
+      </Note>
+    </Panel>
   );
 }
 

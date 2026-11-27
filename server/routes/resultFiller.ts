@@ -1,20 +1,23 @@
 /**
  * The SECHLIMS Result Filler, over HTTP.
  *
- *   Used by the extension, as an enrolled browser and a signed-in person:
+ *   Used by the extension, as a signed-in person:
  *     GET  /result-filler/context            the forms this browser knows
  *     POST /result-filler/verify             does SECHLIMS know this identifier?
  *     POST /result-filler/populate           the boxes to fill, having verified
  *     POST /result-filler/outcome            what the form actually took
  *     POST /result-filler/captured           a form adapter drafted from a page
  *
- *   Used once, to enrol a browser:
- *     POST /result-filler/enrol              a pairing code for a device token
+ *   There is nothing to enrol. A browser is recorded the first time a
+ *   signed-in person uses it, so the register still names the machine behind
+ *   every fill, and the account is what authorises the work.
  *
  *   Used by an administrator, inside the middleware module:
  *     GET/POST/PUT/DELETE /result-filler/adapters
  *     GET/PUT             /result-filler/adapters/:id/fields
- *     GET/POST            /result-filler/devices, /devices/:id/pair, /revoke
+ *     GET/PATCH           /result-filler/devices, /devices/:id/revoke
+ *     GET/PUT/POST/DELETE /result-filler/formulas
+ *     GET/PUT             /result-filler/identity-rules, /reporting-precision
  *     GET                 /result-filler/activity
  *     GET                 /result-filler/overview
  *     GET                 /result-filler/package      the extension, as a zip
@@ -60,7 +63,7 @@ import {
   ANALYTE_DICTIONARY, IDENTIFIER_LABEL_RULES, IDENTIFIER_SHAPES, MATCH_FILL_THRESHOLD,
   analyteKey, canonicalAnalyte,
 } from '../../shared/constants/formIntelligence.js';
-import { browserOf, enrol, newPairingCode, nextDeviceCode, pairingExpiry, requireDevice } from '../services/resultFiller/devices.js';
+import { requireDevice } from '../services/resultFiller/devices.js';
 import { packageExtension } from '../services/resultFiller/packaging.js';
 import { serverProductName } from '../services/productName.js';
 
@@ -306,21 +309,13 @@ export function resultFillerRoutes() {
   // the register is never empty on a laboratory's first visit.
   try { seedAdapters(getDb()); } catch { /* a cold database seeds on the next call */ }
 
-  /* ======================================================================
-     Enrolment — the one endpoint a browser may reach before it is known
-     ====================================================================== */
-  router.post('/enrol', (req, res) => {
-    const outcome = enrol(getDb(), String(req.body?.pairingCode ?? ''), String(req.headers['user-agent'] ?? ''));
-    if ('error' in outcome) return res.status(400).json(outcome);
-    audit(req, { action: 'enrol', entity: 'rf_devices', entityId: outcome.device.id, newValue: { label: outcome.device.label } });
-    res.json({
-      token: outcome.token,
-      device: { code: outcome.device.device_code, label: outcome.device.label },
-      note: 'This browser is enrolled. Sign in with your SECHLIMS account to fill a form.',
-    });
-  });
+  /*
+   * There is no enrolment endpoint, and no endpoint a browser may reach
+   * before it is known. A browser is recorded the first time a signed-in
+   * person uses it; the account is what authorises anything.
+   */
 
-  /* Everything below needs a person. */
+  /* Everything here needs a person. */
   router.use(requireAuth);
 
   /* ======================================================================
@@ -351,7 +346,7 @@ export function resultFillerRoutes() {
    * a URL, because the extension must also check that the form's own marker is
    * on the page before claiming to recognise it. A URL alone is not a form.
    */
-  router.get('/context', requireDevice, requirePermission(F, 'view'), (req, res) => {
+  router.get('/context', requirePermission(F, 'view'), requireDevice, (req, res) => {
     const db = getDb();
     const rows = db.prepare('SELECT * FROM rf_adapters WHERE is_active = 1 ORDER BY platform, name').all() as AdapterRow[];
     const url = String(req.query.url ?? '');
@@ -388,7 +383,7 @@ export function resultFillerRoutes() {
    * a match — more so, because it is the one the person needs to see before
    * they type anything in by hand.
    */
-  router.post('/verify', requireDevice, requirePermission(F, 'view'), (req, res) => {
+  router.post('/verify', requirePermission(F, 'view'), requireDevice, (req, res) => {
     const db = getDb();
     const adapter = db.prepare('SELECT * FROM rf_adapters WHERE adapter_code = ? AND is_active = 1')
       .get(String(req.body?.adapterCode ?? '')) as AdapterRow | undefined;
@@ -461,7 +456,7 @@ export function resultFillerRoutes() {
    * belongs. A plan is issued only for a transmission that still matches the
    * identifier on the form at the moment the button is pressed.
    */
-  router.post('/populate', requireDevice, requirePermission(F, 'view'), (req, res) => {
+  router.post('/populate', requirePermission(F, 'view'), requireDevice, (req, res) => {
     const db = getDb();
     const adapter = db.prepare('SELECT * FROM rf_adapters WHERE adapter_code = ? AND is_active = 1')
       .get(String(req.body?.adapterCode ?? '')) as AdapterRow | undefined;
@@ -605,7 +600,7 @@ export function resultFillerRoutes() {
   });
 
   /** What the form actually took. Closes the fill, and is how a repeat is seen. */
-  router.post('/outcome', requireDevice, requirePermission(F, 'view'), (req, res) => {
+  router.post('/outcome', requirePermission(F, 'view'), requireDevice, (req, res) => {
     const db = getDb();
     const fill = db.prepare('SELECT * FROM rf_fills WHERE fill_uid = ?').get(String(req.body?.fillUid ?? '')) as any;
     if (!fill) return res.status(404).json({ error: 'That fill is not on the record.' });
@@ -637,7 +632,7 @@ export function resultFillerRoutes() {
    * Saved INACTIVE, always. What the extension captured is a starting point
    * somebody reviews, not a form the next person at the bench is filled from.
    */
-  router.post('/captured', requireDevice, requirePermission(F, 'edit'), (req, res) => {
+  router.post('/captured', requirePermission(F, 'edit'), requireDevice, (req, res) => {
     const db = getDb();
     const name = text(req.body?.name, 120) ?? 'Captured form';
     const url = text(req.body?.url, 500) ?? '';
@@ -1116,29 +1111,21 @@ export function resultFillerRoutes() {
         ORDER BY CASE d.state WHEN 'pending' THEN 0 WHEN 'enrolled' THEN 1 ELSE 2 END, d.id DESC`).all());
   });
 
-  router.post('/devices', requirePermission(F, 'edit'), (req, res) => {
-    const db = getDb();
-    const label = text(req.body?.label, 120);
-    if (!label) return res.status(400).json({ error: 'Name the computer this extension is for.' });
-    const code = nextDeviceCode(db);
-    const pairing = newPairingCode();
-    const inserted = db.prepare(`INSERT INTO rf_devices (device_code, label, location, section_id, pairing_code, pairing_expires_at, note, created_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(code, label, text(req.body?.location, 120), req.body?.sectionId ? Number(req.body.sectionId) : null,
-        pairing, pairingExpiry(), text(req.body?.note, 400), req.user!.id);
-    audit(req, { action: 'create', entity: 'rf_devices', entityId: Number(inserted.lastInsertRowid), newValue: { label } });
-    res.status(201).json({ id: Number(inserted.lastInsertRowid), deviceCode: code, pairingCode: pairing });
-  });
-
-  router.post('/devices/:id/pair', numericOnly, requirePermission(F, 'edit'), (req, res) => {
+  /*
+   * A browser is not created here. It records itself the first time somebody
+   * signs in and uses it, so this register is a list of what HAS been used —
+   * which is what an audit wants — rather than a list of what somebody
+   * intended to use. Renaming and revoking remain.
+   */
+  router.patch('/devices/:id', numericOnly, requirePermission(F, 'edit'), (req, res) => {
     const db = getDb();
     const row = db.prepare('SELECT * FROM rf_devices WHERE id = ?').get(req.params.id) as any;
     if (!row) return res.status(404).json({ error: 'That browser is not on the register.' });
-    const pairing = newPairingCode();
-    db.prepare(`UPDATE rf_devices SET pairing_code = ?, pairing_expires_at = ?, state = 'pending', token_hash = NULL WHERE id = ?`)
-      .run(pairing, pairingExpiry(), row.id);
-    audit(req, { action: 'repair', entity: 'rf_devices', entityId: row.id, newValue: { label: row.label } });
-    res.json({ pairingCode: pairing, note: 'The previous enrolment on this browser no longer works.' });
+    const label = text(req.body?.label, 120) ?? row.label;
+    db.prepare('UPDATE rf_devices SET label = ?, location = ?, note = ? WHERE id = ?')
+      .run(label, text(req.body?.location, 120) ?? row.location, text(req.body?.note, 400) ?? row.note, row.id);
+    audit(req, { action: 'update', entity: 'rf_devices', entityId: row.id, newValue: { label } });
+    res.json({ ok: true });
   });
 
   router.post('/devices/:id/revoke', numericOnly, requirePermission(F, 'edit'), (req, res) => {

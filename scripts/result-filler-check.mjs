@@ -1,10 +1,10 @@
 /**
- * The Result Filler over HTTP: enrolment, verification and the refusals.
+ * The Result Filler over HTTP: verification, filling and the refusals.
  *
  * What this establishes, in the order the extension does it:
  *
- *   A browser cannot ask for anything until an administrator has enrolled it,
- *   and a pairing code works once.
+ *   A signed-in person may fill; the browser is recorded as it goes, and
+ *   getting that right has its own check beside this one.
  *   A verified identifier produces a plan; an unknown one, an ambiguous one,
  *   and one contradicted by the record produce no values at all.
  *   A near match is refused until the person has confirmed it.
@@ -41,7 +41,8 @@ const j = async (path, options = {}) => {
   const text = await response.text();
   let json = null;
   try { json = JSON.parse(text); } catch { json = null; }
-  return { status: response.status, json, text };
+  // The header a browser's token arrives on, the first time it is seen.
+  return { status: response.status, json, text, issued: response.headers.get('x-sechlims-device-issued') };
 };
 
 /* -------------------------------------------------------------- sign in */
@@ -121,28 +122,23 @@ const adapterCode = adapter.json?.adapterCode;
 check('a form adapter can be added', adapter.status === 201 && Boolean(adapterCode), JSON.stringify(adapter.json)?.slice(0, 160));
 
 /* ------------------------------------------------------------- the browser */
-section('Enrolling a browser');
-const noDevice = await j('/result-filler/verify', {
+/*
+ * There is no enrolment. A browser is recorded the first time a signed-in
+ * person uses it, and the account is what authorises the work. The whole of
+ * that behaviour has its own check — filler-access-check.mjs — so what is
+ * confirmed here is only that this suite's browser gets a token to carry
+ * through everything below.
+ */
+section('Recording the browser');
+const firstCall = await j('/result-filler/verify', {
   method: 'POST', token: ADMIN, body: { adapterCode, identifiers: { sample: SAMPLE } },
 });
-check('a browser that is not enrolled is refused', noDevice.status === 401 && noDevice.json?.code === 'device_missing',
-  `${noDevice.status} ${JSON.stringify(noDevice.json)?.slice(0, 120)}`);
-
-const device = await j('/result-filler/devices', {
-  method: 'POST', token: ADMIN, body: { label: `Check bench ${stamp}`, location: 'Check' },
-});
-const pairingCode = device.json?.pairingCode;
-check('a pairing code is issued', device.status === 201 && Boolean(pairingCode));
-
-const enrolled = await j('/result-filler/enrol', { method: 'POST', body: { pairingCode } });
-const DEVICE = enrolled.json?.token;
-check('the pairing code enrols the browser', enrolled.status === 200 && Boolean(DEVICE));
-
-const reuse = await j('/result-filler/enrol', { method: 'POST', body: { pairingCode } });
-check('the same pairing code cannot be used twice', reuse.status === 400, `${reuse.status}`);
-
-const badCode = await j('/result-filler/enrol', { method: 'POST', body: { pairingCode: 'ZZZZ-ZZZZ' } });
-check('an unknown pairing code is refused', badCode.status === 400);
+check('a browser nobody has seen is served rather than refused', firstCall.status === 200,
+  `${firstCall.status} ${JSON.stringify(firstCall.json)?.slice(0, 120)}`);
+const DEVICE = firstCall.issued;
+check('and is handed a token to be recognised by', Boolean(DEVICE));
+check('an unauthenticated request is still refused',
+  (await j('/result-filler/verify', { method: 'POST', body: { adapterCode } })).status === 401);
 
 /* ------------------------------------------------------------ verification */
 section('Verifying an identifier');
@@ -264,14 +260,8 @@ const LHIMS = await j('/result-filler/adapters', {
 });
 const scanAdapter = LHIMS.json?.adapterCode;
 
-const DEVICE2 = (await j('/result-filler/enrol', {
-  method: 'POST',
-  body: {
-    pairingCode: (await j('/result-filler/devices', {
-      method: 'POST', token: ADMIN, body: { label: `Scan bench ${stamp}` },
-    })).json?.pairingCode,
-  },
-})).json?.token;
+// A second browser, recorded the same way the first was.
+const DEVICE2 = (await j('/result-filler/context', { token: ADMIN })).issued;
 
 /*
  * A second transmission, because the first has already been filled into a form
@@ -697,7 +687,12 @@ check('a refusal says what the form asked for, so it can be acted on',
 
 /* ------------------------------------------------------------- withdrawal */
 section('Revoking a browser');
-const deviceId = device.json?.id;
+/*
+ * The browser this suite has been using, found on the register rather than
+ * created there: nothing creates one in advance any more.
+ */
+const registered = (await j('/result-filler/devices', { token: ADMIN })).json ?? [];
+const deviceId = registered[registered.length - 1]?.id;
 await j(`/result-filler/devices/${deviceId}/revoke`, { method: 'POST', token: ADMIN, body: { reason: 'Check' } });
 const afterRevoke = await j('/result-filler/verify', {
   method: 'POST', token: ADMIN, device: DEVICE, body: { adapterCode, identifiers: { sample: SAMPLE } },

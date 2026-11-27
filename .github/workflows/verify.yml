@@ -138,6 +138,7 @@ jobs:
           run_alone mware   4462 scripts/middleware-check.mjs
           run_alone pmap    4463 scripts/parameter-mappings-check.mjs
           run_alone rfill   4464 scripts/result-filler-check.mjs
+          run_alone faccess 4468 scripts/filler-access-check.mjs "npx tsx"
           run_alone lhims   4465 scripts/lhims-bridge-check.mjs
           run_alone iqcana  4466 scripts/iqc-analyser-check.mjs
 

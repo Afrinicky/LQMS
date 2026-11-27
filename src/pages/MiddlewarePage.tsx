@@ -66,7 +66,15 @@ const TABS = [
 export default function MiddlewarePage() {
   const { isEnabled } = useModules();
   const { can } = usePermissions();
-  const [tab, setTab] = useState('Overview');
+  /*
+   * The tab may be named in the address, so another part of the system can
+   * send somebody straight to it. The Result Filler's live-transmission
+   * control uses this; an unrecognised name simply opens the overview.
+   */
+  const [tab, setTab] = useState(() => {
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    return wanted && (TABS as readonly string[]).includes(wanted) ? wanted : 'Overview';
+  });
   const [overview, setOverview] = useState<Overview | null>(null);
   const [reference, setReference] = useState<Reference | null>(null);
   const [links, setLinks] = useState<MiddlewareLink[]>([]);

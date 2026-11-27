@@ -677,6 +677,16 @@
   /* ==========================================================================
      The bubble
      ======================================================================= */
+  /*
+   * Two strokes and a dot: a transmission arriving. Hand-drawn because a
+   * content script cannot reach an icon library at runtime, which is the one
+   * place drawing a glyph is the honest option rather than the lazy one.
+   */
+  const LIVE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+    + ' stroke-width="1.8" stroke-linecap="round" aria-hidden="true">'
+    + '<path d="M5 8a9 9 0 0 0 0 8M19 8a9 9 0 0 1 0 8M8.5 10.5a4 4 0 0 0 0 3M15.5 10.5a4 4 0 0 1 0 3"/>'
+    + '<circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>';
+
   const PANEL_CSS = `
 :host { all: initial; }
 *, *::before, *::after { box-sizing: border-box; }
@@ -697,18 +707,33 @@
 .fab .dot.busy { background: #38BDF8; animation: pulse 1.1s ease-in-out infinite; }
 @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
 
+/* Keyboard focus, on everything that takes it. The panel sits on somebody
+   else's page, so it cannot rely on that page having sane focus styles. */
+.wrap button:focus-visible, .wrap input:focus-visible, .wrap select:focus-visible {
+  outline: 2px solid #2DB7B2; outline-offset: 2px; }
+
+/* Somebody who has asked for less motion gets none of it. The pulsing status
+   dot is the only thing here that moves on its own, and it carries no
+   information the colour does not. */
+@media (prefers-reduced-motion: reduce) {
+  .wrap *, .wrap *::before, .wrap *::after {
+    animation-duration: .001ms !important; animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important; }
+}
+
 .panel { width: 376px; max-width: 94vw; max-height: 78vh; display: flex; flex-direction: column;
   background: #fff; border: 1px solid #D5DEEC; border-radius: 16px; overflow: hidden;
   box-shadow: 0 18px 46px rgba(10, 22, 44, .28); }
 .hd { display: flex; align-items: center; gap: 10px; padding: 11px 12px; cursor: grab; touch-action: none;
-  background: linear-gradient(90deg, #16284B, #1B3A6B); color: #EAF1FF; }
+  background: #16284B; color: #EAF1FF; }
 .hd:active { cursor: grabbing; }
 .hd .av { width: 32px; height: 32px; border-radius: 50%; flex: 0 0 auto; display: flex; align-items: center;
   justify-content: center; background: radial-gradient(circle at 30% 25%, #2A5CA8, #13315F); }
 .hd .ti { flex: 1; min-width: 0; line-height: 1.2; }
 .hd .ti strong { display: block; font-size: 13px; font-weight: 650; }
 .hd .ti small { display: block; font-size: 10.5px; color: #A8BEE2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hd button { background: transparent; border: 0; color: #CFE0FF; cursor: pointer; padding: 4px; border-radius: 6px; display: flex; }
+.hd button { background: transparent; border: 0; color: #CFE0FF; cursor: pointer; padding: 4px; border-radius: 8px;
+  display: flex; align-items: center; }
 .hd button:hover { background: rgba(255,255,255,.14); }
 
 .body { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; background: #F7F9FC; }
@@ -718,10 +743,10 @@
 .needrow { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
 .needrow span { color: #64748B; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; flex: 1; }
 .needrow input { width: 96px; padding: 5px 7px; font: inherit; font-size: 12px; color: #16202E;
-  border: 1px solid #CBD5E1; border-radius: 7px; background: #fff; }
+  border: 1px solid #CBD5E1; border-radius: 8px; background: #fff; }
 .needrow input:focus { outline: 2px solid #2DB7B2; outline-offset: 1px; border-color: #2DB7B2; }
 .hint { display: block; margin-top: 7px; color: #64748B; font-size: 10.5px; }
-.card { background: #fff; border: 1px solid #E2E8F0; border-radius: 11px; padding: 10px 11px; display: flex;
+.card { background: #fff; border: 1px solid #E2E8F0; border-radius: 10px; padding: 10px 11px; display: flex;
   flex-direction: column; gap: 7px; }
 .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px;
   font-size: 10.5px; font-weight: 700; letter-spacing: .02em; background: #EEF2F7; color: #475569; }
@@ -733,7 +758,7 @@
 .msg.crit { color: #B91C1C; }
 .msg.warn { color: #B45309; }
 .results { list-style: none; margin: 0; padding: 0; max-height: 148px; overflow-y: auto;
-  border: 1px solid #E2E8F0; border-radius: 9px; background: #fff; }
+  border: 1px solid #E2E8F0; border-radius: 10px; background: #fff; }
 .results li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 9px; font-size: 11.5px;
   border-bottom: 1px solid #F1F5F9; }
 .results li:last-child { border-bottom: 0; }
@@ -844,6 +869,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         <div class="hd">
           <span class="av">${ICON}</span>
           <span class="ti"><strong>SECHLIMS Result Filler</strong><small class="form-name">Checking this page…</small></span>
+          <button class="live" title="Live transmissions">${LIVE}</button>
           <button class="close" title="Close">${CLOSE}</button>
         </div>
         <div class="body"></div>
@@ -864,10 +890,17 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       body: wrap.querySelector('.body'),
       footer: wrap.querySelector('.ft'),
       close: wrap.querySelector('.close'),
+      live: wrap.querySelector('.live'),
     };
 
     elements.fab.addEventListener('click', event => { if (!dragged) { event.stopPropagation(); toggle(true); } });
     elements.close.addEventListener('click', () => toggle(false));
+    // Opens the live transmission view on the host. Nothing is drawn here:
+    // the view already exists and is where the bench already looks.
+    elements.live.addEventListener('click', event => {
+      event.stopPropagation();
+      void ask('openLive');
+    });
     draggable(elements.fab);
     draggable(elements.header);
     restorePosition();
@@ -1414,7 +1447,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     await report(plan, filled, skipped + failures.length, overwritten, failures);
     state.notice = `${filled} field(s) filled${skipped ? `, ${skipped} left as they were` : ''}${failures.length ? `, ${failures.length} not filled` : ''}.`
       + `${worked.length ? ` ${worked.join(', ')} calculated, not measured.` : ''}`
-      + `${unverified.length ? ` ${unverified.length} field(s) state no unit on this form — check ${unverified.slice(0, 4).join(', ')}.` : ''}`
+      + `${unverified.length ? ` ${unverified.length} field(s) state no unit on this form. Check ${unverified.slice(0, 4).join(', ')}.` : ''}`
       + ' Review and save as usual.';
     state.error = failures.length ? failures.join(' · ') : null;
     render();
