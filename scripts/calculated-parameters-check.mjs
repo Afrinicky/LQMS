@@ -99,10 +99,10 @@ check('the eGFR likewise', got(conventional, 'eGFR').value === got(si, 'eGFR').v
 check('the ratio is the SI molar one, about 79',
   Math.abs(Number(got(conventional, 'Urea creatinine ratio').unroundedValue) - 78.7) < 1,
   got(conventional, 'Urea creatinine ratio')?.value);
-// One decimal place, per the entry in reportingPrecision. The laboratory can
-// set its own under Reporting precision; what is guarded here is that the
-// table is applied at all, rather than the raw quotient being written.
-check('and is written to one decimal place', got(conventional, 'Urea creatinine ratio').value === '78.7',
+// A whole number, matching the 40-100 interval it is read against. The
+// laboratory can set its own under Reporting precision; what is guarded here
+// is that the table is applied at all, rather than the raw quotient.
+check('and is written as a whole number', got(conventional, 'Urea creatinine ratio').value === '79',
   got(conventional, 'Urea creatinine ratio')?.value);
 check('eGFR for a 66-year-old man at 0.81 mg/dL is about 97',
   Math.abs(Number(got(conventional, 'eGFR').unroundedValue) - 97) < 3, got(conventional, 'eGFR')?.value);

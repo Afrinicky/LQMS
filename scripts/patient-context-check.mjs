@@ -158,6 +158,13 @@ function liftConst(name) {
   throw new Error(`${name} could not be read out of bubble.js.`);
 }
 
+/** A const or block, lifted verbatim so the real code runs. */
+function liftBlock(pattern) {
+  const match = pattern.exec(source);
+  if (!match) throw new Error(`${pattern} is no longer in bubble.js — this check is testing nothing.`);
+  return match[0];
+}
+
 const harness = `
   ${liftConst('DEMOGRAPHIC_LABELS')}
   const squash = value => String(value ?? '').replace(/[\\u00a0\\s]+/g, ' ').trim();
@@ -167,9 +174,27 @@ const harness = `
     if ('value' in el && el.tagName !== 'BUTTON') return String(el.value ?? '').trim();
     return squash(el.textContent);
   }
+  const state = { adapter: { memory: [] } };
+  let demographicsTrace = [];
+  ${liftBlock(/const AGE_SHAPE = .*;/)}
+  ${liftBlock(/const SEX_SHAPE = .*;/)}
+  ${liftBlock(/const DATE_SHAPE = .*;/)}
+  ${liftBlock(/const NOT_A_NAME = .*;/)}
+  ${liftBlock(/const FIELD_SHAPES = \{[\s\S]*?\n  \};/)}
+  ${lift('looksLikeName')}
+  ${lift('splitName')}
+  ${lift('traceFound')}
+  ${lift('traceMissed')}
+  ${lift('recalledPlaces')}
+  ${lift('readRemembered')}
+  ${lift('cssPathOf')}
+  ${lift('pickBirthDate')}
+  ${lift('isoFromLoose')}
+  ${lift('pad')}
+  ${lift('readSampleDetails')}
   ${lift('detectDemographics')}
   ${lift('readPatientHeader')}
-  return detectDemographics();
+  return detectDemographics([]);
 `;
 
 /*
@@ -230,7 +255,12 @@ try {
   await page.setContent(PAGE);
   const header = await page.evaluate(new Function(harness));
   check('the sex is read from an unlabelled patient header', header.sex === 'Male', JSON.stringify(header));
-  check('and the age', header.age === '66', JSON.stringify(header.age));
+  /*
+   * WITH its unit. A bare '66' was what this used to assert, and reading an
+   * age without its unit is how '11 Month(s)' became eleven years old.
+   */
+  check('and the age, with the unit it was written in',
+    header.age === '66 Year(s)', JSON.stringify(header.age));
   check('and the date of birth', header.birthDate === '05-03-1960', JSON.stringify(header));
   /*
    * The attendance date is elsewhere on the same page. It must not be taken

@@ -31,17 +31,40 @@
  * a paediatric band, a different reference interval.
  */
 
+import { type Age, parseAge, ageAt, agesAgree } from './patientAge.js';
+
+export type { Age } from './patientAge.js';
+
 export type DemographicSource = 'lis' | 'analyser' | 'manual' | 'derived';
 
 export interface PatientContext {
   patientId: string | null;
   patientName: string | null;
+  /**
+   * The name in parts.
+   *
+   * The panel used to show only what the analyser held, which for a BT1500 is
+   * the first name alone. The register holds all of them and they are read
+   * and shown, because half a name on a result is how two patients become
+   * one.
+   */
+  firstName: string | null;
+  middleNames: string | null;
+  lastName: string | null;
   /** 'M' or 'F'. Anything else is carried as stated and not interpreted. */
   sex: 'M' | 'F' | null;
   /** ISO yyyy-mm-dd. */
   birthDate: string | null;
   /** Whole years at the specimen date, where that can be worked out. */
   age: number | null;
+  /**
+   * The same age as the register states it: 11 months, 36 weeks, 0 days.
+   *
+   * `age` above is whole years and is what an equation and an adult reference
+   * interval want. It is 0 for every infant, which is correct and useless for
+   * telling a newborn from a toddler, so the stated age is carried whole.
+   */
+  ageDetail: Age | null;
   /** Where each field came from. */
   sources: Partial<Record<keyof Omit<PatientContext, 'sources' | 'conflicts' | 'notes'>, DemographicSource>>;
   /** Fields two sources disagreed about. Nothing is chosen for these. */
@@ -50,7 +73,8 @@ export interface PatientContext {
 }
 
 export const EMPTY_PATIENT: PatientContext = {
-  patientId: null, patientName: null, sex: null, birthDate: null, age: null,
+  patientId: null, patientName: null, firstName: null, middleNames: null, lastName: null,
+  sex: null, birthDate: null, age: null, ageDetail: null,
   sources: {}, conflicts: [], notes: [],
 };
 
@@ -58,14 +82,60 @@ export const EMPTY_PATIENT: PatientContext = {
 export interface DemographicInput {
   patientId?: string | null;
   patientName?: string | null;
+  /** The name in parts, where the source gave enough to split it. */
+  firstName?: string | null;
+  middleNames?: string | null;
+  lastName?: string | null;
   sex?: string | null;
   birthDate?: string | null;
-  /** An age the source states in words or years, used where no date of birth is given. */
+  /**
+   * The age as the source STATES it, unit and all: '22 Year(s)',
+   * '11 Month(s)', '36 Week(s)'. Not a number of years — see patientAge.
+   */
   age?: string | number | null;
 }
 
+/**
+ * The specimen itself, as the result page records it.
+ *
+ * Read off the Sample Details table and carried with the patient because it
+ * belongs to the same act: the barcode identifies the tube, and the
+ * collection date and time are when the sample was drawn, which is the moment
+ * the age and every reference interval belong to.
+ */
+export interface SpecimenDetails {
+  sampleBarcode: string | null;
+  sampleName: string | null;
+  sampleStatus: string | null;
+  collectionDate: string | null;
+  collectionTime: string | null;
+  collectionLocation: string | null;
+}
+
+export const EMPTY_SPECIMEN: SpecimenDetails = {
+  sampleBarcode: null, sampleName: null, sampleStatus: null,
+  collectionDate: null, collectionTime: null, collectionLocation: null,
+};
+
 function tidy(value: unknown): string {
   return String(value ?? '').trim();
+}
+
+/**
+ * A full name in parts: first, any middle names, last.
+ *
+ * Nothing is reordered. A register that writes the family name first would be
+ * mis-split by any rule, and guessing which convention a page follows is
+ * worse than carrying the name as written.
+ */
+export function splitName(full: unknown): { firstName: string | null; middleNames: string | null; lastName: string | null } {
+  const parts = tidy(full).split(/\s+/).filter(Boolean);
+  if (!parts.length) return { firstName: null, middleNames: null, lastName: null };
+  return {
+    firstName: parts[0],
+    middleNames: parts.slice(1, -1).join(' ') || null,
+    lastName: parts.length > 1 ? parts[parts.length - 1] : null,
+  };
 }
 
 /** 'Male', 'M', 'female', 'F' — and nothing invented from anything else. */
@@ -77,14 +147,22 @@ export function readSex(value: unknown): 'M' | 'F' | null {
   return null;
 }
 
-/** A whole number of years out of '72', '66 Year(s)', '72 yrs'. */
+/**
+ * A whole number of years out of '72', '66 Year(s)', '72 yrs' — and out of
+ * '11 Month(s)' and '36 Week(s)', which are 0.
+ *
+ * The unit used to be optional here, so every age was read as years: an
+ * eleven-month-old came back as 11 and was given an adult's reference
+ * intervals. `parseAge` will not read a number without deciding what it
+ * counts. Where the finer figure matters, read `ageDetail` instead.
+ */
 export function readAge(value: unknown): number | null {
-  const text = tidy(value);
-  if (!text) return null;
-  const match = /(\d{1,3})\s*(y|yr|yrs|year|years)?\b/i.exec(text);
-  if (!match) return null;
-  const years = Number(match[1]);
-  return Number.isInteger(years) && years >= 0 && years < 130 ? years : null;
+  return parseAge(value)?.years ?? null;
+}
+
+/** The age exactly as the source states it, unit and all. */
+export function readAgeDetail(value: unknown): Age | null {
+  return parseAge(value);
 }
 
 /**
@@ -190,6 +268,16 @@ export function mergePatient(options: {
     ['lis', tidy(lis.patientName) || null],
     ['analyser', tidy(analyser.patientName) || null],
   ]);
+  /*
+   * The parts come from whichever source supplied the whole name, so a
+   * register's 'AKUA BOATENG MENSAH' is never split across an analyser's
+   * 'AKUA'. Where that source gave no parts, the whole name is split here.
+   */
+  const named = [manual, lis, analyser].find(source => tidy(source.patientName)) ?? {};
+  const split = splitName(tidy(named.patientName));
+  out.firstName = tidy(named.firstName) || split.firstName;
+  out.middleNames = tidy(named.middleNames) || split.middleNames;
+  out.lastName = tidy(named.lastName) || split.lastName;
 
   const lisSex = readSex(lis.sex);
   const analyserSex = readSex(analyser.sex);
@@ -199,8 +287,11 @@ export function mergePatient(options: {
   }
   out.sex = pick('sex', [['manual', manualSex], ['lis', lisSex], ['analyser', analyserSex]]);
 
-  const lisAge = readAge(lis.age);
-  const analyserAge = readAge(analyser.age);
+  const lisAgeDetail = parseAge(lis.age);
+  const analyserAgeDetail = parseAge(analyser.age);
+  const manualAgeDetail = parseAge(manual.age);
+  const lisAge = lisAgeDetail?.years ?? null;
+  const analyserAge = analyserAgeDetail?.years ?? null;
   /*
    * An age the analyser was given is kept and used — many are told the age at
    * the bench, and it is the only one there is when the register has no date
@@ -216,11 +307,34 @@ export function mergePatient(options: {
   if (lisBirth.date && analyserBirth.date && lisBirth.date !== analyserBirth.date) {
     out.conflicts.push({ field: 'birthDate', lis: lisBirth.date, analyser: analyserBirth.date });
   }
+  /*
+   * An analyser's date of birth is discarded where it disagrees with the age
+   * the register states.
+   *
+   * This is the fault that put "0 yr" beside a twenty-one-year-old. The
+   * analyser had been given a birth date nobody checked, the page's own date
+   * had not been read, so the analyser's won — and because a date of birth
+   * outranks a stated age below, it silently overrode the register's 21.
+   *
+   * The register is the patient's record; the analyser holds whatever was
+   * typed at the bench. Where they contradict each other about how old
+   * somebody is, the register is right.
+   */
+  const analyserBirthContradictsLis = Boolean(
+    analyserBirth.date && !lisBirth.date && lisAgeDetail
+    && !agesAgree(lisAgeDetail, ageAt(analyserBirth.date, specimen)),
+  );
+  if (analyserBirthContradictsLis) {
+    out.notes.push(`The analyser's date of birth ${analyserBirth.date} gives an age the page contradicts `
+      + `(the page says ${lisAgeDetail!.label}). The page is used.`);
+  }
   if (lisBirth.assumed) {
     out.notes.push(`The date of birth ${tidy(lis.birthDate)} was read as day first. Nothing on the page settles the order.`);
   }
   out.birthDate = pick('birthDate', [
-    ['manual', manualBirth.date], ['lis', lisBirth.date], ['analyser', analyserBirth.date],
+    ['manual', manualBirth.date],
+    ['lis', lisBirth.date],
+    ['analyser', analyserBirthContradictsLis ? null : analyserBirth.date],
   ]);
 
   /*
@@ -229,9 +343,11 @@ export function mergePatient(options: {
    * weeks ago belongs to the age they were then, and across a birthday that
    * is a different number and sometimes a different reference interval.
    */
-  const computed = ageOn(out.birthDate, specimen);
-  if (computed !== null) {
-    out.age = computed;
+  const computedDetail = ageAt(out.birthDate, specimen);
+  const computed = computedDetail?.years ?? null;
+  if (computedDetail !== null) {
+    out.age = computedDetail.years;
+    out.ageDetail = computedDetail;
     out.sources.age = 'derived';
     if (lisAge !== null && lisAge !== computed) {
       out.notes.push(`The page shows ${lisAge}; at the specimen date the patient was ${computed}. `
@@ -248,11 +364,21 @@ export function mergePatient(options: {
         + 'at the specimen date. The date of birth is used.');
     }
   } else {
-    out.age = pick('age', [
-      ['manual', readAge(manual.age)], ['lis', lisAge], ['analyser', analyserAge],
+    /*
+     * No date of birth anywhere. The stated age is taken, in the order a
+     * stated age is worth trusting, and it is carried in the unit it was
+     * stated in so that an infant stays an infant.
+     */
+    const stated = pick<Age>('age', [
+      ['manual', manualAgeDetail], ['lis', lisAgeDetail], ['analyser', analyserAgeDetail],
     ]);
+    out.ageDetail = stated;
+    out.age = stated?.years ?? null;
     if (out.age !== null && !specimen) {
       out.notes.push('No date of birth, so the age is the one stated rather than the age at the specimen.');
+    }
+    if (stated && stated.unit !== 'year') {
+      out.notes.push(`The page states the age as ${stated.label}, which is ${stated.years} whole year(s).`);
     }
   }
   return out;

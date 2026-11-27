@@ -238,7 +238,7 @@ check('and a urea field is never filled from a BUN reading',
  */
 console.log('\nCalculated parameters are written to a stated precision');
 console.log('-------------------------------------------------------');
-check('the urea creatinine ratio to one decimal place', decimalsFor('UREA CREATININE RATIO', '') === 1,
+check('the urea creatinine ratio as a whole number', decimalsFor('UREA CREATININE RATIO', '') === 0,
   String(decimalsFor('UREA CREATININE RATIO', '')));
 check('the BUN creatinine ratio likewise', decimalsFor('BUN CREATININE RATIO', '') === 1,
   String(decimalsFor('BUN CREATININE RATIO', '')));
@@ -251,7 +251,7 @@ check('and an administrator may set any of them',
     setPrecisionOverrides({ 'UREA CREATININE RATIO|': 2 });
     const set = decimalsFor('UREA CREATININE RATIO', '');
     setPrecisionOverrides({});
-    return set === 2 && decimalsFor('UREA CREATININE RATIO', '') === 1;
+    return set === 2 && decimalsFor('UREA CREATININE RATIO', '') === 0;
   })());
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
