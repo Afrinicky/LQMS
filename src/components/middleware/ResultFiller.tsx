@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Copy, Download, Loader2, MonitorSmartphone, Plus, RefreshCw, ShieldCheck, Trash2,
+  Download, Loader2, MonitorSmartphone, Plus, RefreshCw, Trash2,
 } from 'lucide-react';
 import { api, apiRead, errorText, API_BASE, getToken } from '../../services/api';
 import { usePermissions } from '../../hooks/usePermissions';
@@ -259,30 +259,12 @@ function Install({ overview, adapters, devices, onError, onNotice, setBusy, busy
    Browsers
    ========================================================================= */
 function Browsers({ devices, mayEdit, mayRemove, busy, setBusy, onError, onNotice, reload }: SharedProps & { devices: Device[] }) {
-  const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ label: '', location: '', note: '' });
-  const [issued, setIssued] = useState<{ label: string; code: string } | null>(null);
-
-  async function create() {
-    if (!form.label.trim()) { onError('Name the computer this extension is for.'); return; }
-    setBusy('device'); onError(null);
-    try {
-      const outcome = await api<{ pairingCode: string }>('/result-filler/devices', { method: 'POST', body: JSON.stringify(form) });
-      setIssued({ label: form.label, code: outcome.pairingCode });
-      setForm({ label: '', location: '', note: '' });
-      setAdding(false);
-      await reload();
-    } catch (e) { onError(errorText(e)); }
-    finally { setBusy(null); }
-  }
-
-  async function act(device: Device, action: 'pair' | 'revoke') {
-    if (action === 'revoke' && !window.confirm(`Revoke ${device.label}? The extension on that computer stops working immediately.`)) return;
+  async function revoke(device: Device) {
+    if (!window.confirm(`Revoke ${device.label}? The filler stops working in that browser immediately.`)) return;
     setBusy(`d${device.id}`); onError(null);
     try {
-      const outcome = await api<{ pairingCode?: string }>(`/result-filler/devices/${device.id}/${action}`, { method: 'POST', body: JSON.stringify({}) });
-      if (outcome.pairingCode) setIssued({ label: device.label, code: outcome.pairingCode });
-      else onNotice(`${device.label} was revoked.`);
+      await api(`/result-filler/devices/${device.id}/revoke`, { method: 'POST', body: JSON.stringify({}) });
+      onNotice(`${device.label} was revoked.`);
       await reload();
     } catch (e) { onError(errorText(e)); }
     finally { setBusy(null); }
@@ -297,79 +279,46 @@ function Browsers({ devices, mayEdit, mayRemove, busy, setBusy, onError, onNotic
   }
 
   return (
-    <>
-      {issued && (
-        <Panel title="Pairing code" subtitle={`For ${issued.label}. It works once, and expires in an hour.`} tone="lock">
-          <div className="rf-code">
-            <code>{issued.code}</code>
-            <button className="btn" onClick={() => { void navigator.clipboard?.writeText(issued.code); onNotice('Pairing code copied.'); }}>
-              <Copy size={13} /> Copy
-            </button>
-            <button className="btn ghost" onClick={() => setIssued(null)}>Done</button>
-          </div>
-          <Note>Enter it in the extension’s Settings on that computer. Nothing can be filled until a person also signs in.</Note>
-        </Panel>
+    <Panel
+      title="Browsers"
+      subtitle="Every browser the filler has been used in. Each records itself the first time somebody signs in there."
+    >
+      {!devices.length ? <Note>The filler has not been used in any browser yet.</Note> : (
+        <table className="data-table mw-table">
+          <thead>
+            <tr><th>Browser</th><th>State</th><th>Last used</th><th className="num">Fills</th><th /></tr>
+          </thead>
+          <tbody>
+            {devices.map(device => (
+              <tr key={device.id} className={device.state === 'revoked' ? 'mw-row-off' : undefined}>
+                <td>
+                  <strong><MonitorSmartphone size={12} /> {device.label}</strong>
+                  <span className="mw-sub">{[device.location, device.section_name].filter(Boolean).join(' \u00b7 ') || device.device_code}</span>
+                </td>
+                <td>
+                  <span className={`mw-chip t-${DEVICE_STATE_TONES[device.state] ?? 'idle'}`}>{DEVICE_STATE_LABELS[device.state] ?? device.state}</span>
+                  {device.state === 'revoked' && device.revoke_reason && <span className="mw-sub">{device.revoke_reason}</span>}
+                </td>
+                <td>{when(device.last_seen_at)}</td>
+                <td className="num">{device.fills}</td>
+                <td className="mw-row-actions">
+                  {mayEdit && device.state !== 'revoked' && (
+                    <button className="btn ghost" onClick={() => void revoke(device)} disabled={busy === `d${device.id}`}>Revoke</button>
+                  )}
+                  {mayRemove && device.fills === 0 && (
+                    <button className="btn ghost" onClick={() => void remove(device)} disabled={busy === `d${device.id}`}><Trash2 size={12} /></button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
-
-      <Panel
-        title="Enrolled browsers"
-        subtitle={`A browser may ask ${PRODUCT} for pending results only once an administrator has enrolled it.`}
-        actions={mayEdit && (
-          <button className="btn" onClick={() => setAdding(v => !v)}><Plus size={13} /> Add a browser</button>
-        )}
-      >
-        {adding && (
-          <div className="mw-inset mw-grid">
-            <Field label="Computer" value={form.label} onValue={v => setForm(f => ({ ...f, label: v }))} placeholder="Haematology bench 1" />
-            <Field label="Where it is" value={form.location} onValue={v => setForm(f => ({ ...f, location: v }))} placeholder="Main laboratory" />
-            <Field label="Note" value={form.note} onValue={v => setForm(f => ({ ...f, note: v }))} wide />
-            <div className="mw-actions">
-              <button className="btn" onClick={() => void create()} disabled={busy === 'device'}>
-                {busy === 'device' ? <Loader2 size={13} className="spin" /> : <ShieldCheck size={13} />} Issue a pairing code
-              </button>
-              <button className="btn ghost" onClick={() => setAdding(false)}>Cancel</button>
-            </div>
-          </div>
-        )}
-
-        {!devices.length ? <Note>No browser has been enrolled yet.</Note> : (
-          <table className="data-table mw-table">
-            <thead>
-              <tr><th>Computer</th><th>Browser</th><th>State</th><th>Last seen</th><th className="num">Fills</th><th /></tr>
-            </thead>
-            <tbody>
-              {devices.map(device => (
-                <tr key={device.id} className={device.state === 'revoked' ? 'mw-row-off' : undefined}>
-                  <td>
-                    <strong><MonitorSmartphone size={12} /> {device.label}</strong>
-                    <span className="mw-sub">{[device.location, device.section_name].filter(Boolean).join(' · ') || device.device_code}</span>
-                  </td>
-                  <td>{device.browser ?? '—'}</td>
-                  <td>
-                    <span className={`mw-chip t-${DEVICE_STATE_TONES[device.state] ?? 'idle'}`}>{DEVICE_STATE_LABELS[device.state] ?? device.state}</span>
-                    {device.state === 'pending' && device.pairing_code && <span className="mw-sub">Code issued, not yet used</span>}
-                    {device.state === 'revoked' && device.revoke_reason && <span className="mw-sub">{device.revoke_reason}</span>}
-                  </td>
-                  <td>{when(device.last_seen_at)}</td>
-                  <td className="num">{device.fills}</td>
-                  <td className="mw-row-actions">
-                    {mayEdit && device.state !== 'revoked' && (
-                      <>
-                        <button className="btn ghost" onClick={() => void act(device, 'pair')} disabled={busy === `d${device.id}`}>New code</button>
-                        <button className="btn ghost" onClick={() => void act(device, 'revoke')} disabled={busy === `d${device.id}`}>Revoke</button>
-                      </>
-                    )}
-                    {mayRemove && device.fills === 0 && (
-                      <button className="btn ghost" onClick={() => void remove(device)} disabled={busy === `d${device.id}`}><Trash2 size={12} /></button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </Panel>
-    </>
+      <Note>
+        A browser is recorded so every fill names the machine as well as the person. Revoking one stops the filler
+        working there until somebody signs in again on a browser that has not been revoked.
+      </Note>
+    </Panel>
   );
 }
 
@@ -409,6 +358,8 @@ function Forms({ adapters, reference, mayEdit, mayRemove, busy, setBusy, onError
   return (
     <>
       <IdentifierFormats {...{ onError, onNotice, mayEdit }} />
+      <ReportingPrecision {...{ onError, onNotice, mayEdit }} />
+      <CalculatedParameters {...{ onError, onNotice, mayEdit, mayRemove }} />
 
       <Panel
         title="Result-entry forms"
@@ -788,5 +739,284 @@ function IdentifierFormats({ onError, onNotice, mayEdit }: {
         </Note>
       )}
     </Panel>
+  );
+}
+
+
+/* ============================================================================
+   Reporting precision
+   ----------------------------------------------------------------------------
+   How many decimal places each parameter is written to. An analyser sends
+   every figure its arithmetic produced — albumin as 24.7643 g/L — and no assay
+   measures albumin to four decimal places. The built-in convention applies
+   unless this laboratory reports otherwise.
+   ========================================================================= */
+interface PrecisionPayload {
+  overrides: Record<string, number>;
+  maxDecimals: number;
+  parameters: Array<{ analyte: string; unit: string | null; decimals: number | null }>;
+}
+
+function ReportingPrecision({ onError, onNotice, mayEdit }: {
+  onError: (message: string | null) => void;
+  onNotice: (message: string) => void;
+  mayEdit: boolean;
+}) {
+  const [payload, setPayload] = useState<PrecisionPayload | null>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api<PrecisionPayload>('/result-filler/reporting-precision');
+      setPayload(data);
+      setDraft(Object.fromEntries(Object.entries(data.overrides).map(([k, v]) => [k, String(v)])));
+    } catch { /* the panel simply does not appear */ }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  if (!payload) return null;
+
+  const keyOf = (analyte: string, unit: string | null) => `${analyte.toUpperCase()}|${(unit ?? '').toUpperCase()}`;
+
+  async function save() {
+    setBusy(true); onError(null);
+    try {
+      const overrides: Record<string, number> = {};
+      for (const [key, value] of Object.entries(draft)) {
+        const text = String(value).trim();
+        if (!text) continue;
+        overrides[key] = Number(text);
+      }
+      const saved = await api<{ overrides: Record<string, number> }>(
+        '/result-filler/reporting-precision', { method: 'PUT', body: JSON.stringify({ overrides }) });
+      setPayload(current => (current ? { ...current, overrides: saved.overrides } : current));
+      onNotice('Reporting precision saved. It applies to every fill from now on.');
+      await load();
+    } catch (e) { onError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <Panel
+      title="Reporting precision"
+      subtitle="Decimal places each parameter is written to. Blank follows the standard convention for that unit."
+      actions={mayEdit && (
+        <>
+          <button className="btn ghost" disabled={busy} onClick={() => setDraft({})}>Clear overrides</button>
+          <button className="btn" disabled={busy} onClick={() => void save()}>Save</button>
+        </>
+      )}
+    >
+      {!payload.parameters.length ? <Note>No transmission has arrived yet, so there is nothing to set.</Note> : (
+        <table className="data-table mw-table">
+          <thead>
+            <tr><th>Parameter</th><th>Unit</th><th>Decimal places</th><th>Override</th></tr>
+          </thead>
+          <tbody>
+            {payload.parameters.map(row => {
+              const key = keyOf(row.analyte, row.unit);
+              const override = draft[key] ?? '';
+              return (
+                <tr key={key}>
+                  <td>{row.analyte}</td>
+                  <td>{row.unit ?? '—'}</td>
+                  <td>{row.decimals === null ? 'as received' : row.decimals}</td>
+                  <td>
+                    <input
+                      type="number"
+                      min={0}
+                      max={payload.maxDecimals}
+                      value={override}
+                      disabled={!mayEdit}
+                      placeholder={row.decimals === null ? '—' : String(row.decimals)}
+                      onChange={event => setDraft(current => {
+                        const next = { ...current };
+                        if (!event.target.value.trim()) delete next[key];
+                        else next[key] = event.target.value;
+                        return next;
+                      })}
+                    />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      <Note>
+        The analyser's own figure is kept on the record unchanged; this is only how a result is written into a form.
+        A reading that would round away to zero keeps enough places to remain a number.
+      </Note>
+    </Panel>
+  );
+}
+
+
+/* ============================================================================
+   Calculated parameters
+   ----------------------------------------------------------------------------
+   The formulae for parameters no analyser measures. Each input declares the
+   unit its equation was written for, so whatever unit a machine reports in,
+   the equation is fed the number it expects — one equation serves every
+   analyser in the laboratory.
+   ========================================================================= */
+interface FormulaRow {
+  key: string;
+  name: string;
+  aliases: string[];
+  unit: string | null;
+  inputs: Array<{ name: string; analyte: string; unit: string | null }>;
+  needs: string[];
+  expression: string;
+  validWhen?: string | null;
+  invalidNote?: string | null;
+  group?: string | null;
+  active: boolean;
+  source: string;
+  builtIn: boolean;
+}
+
+const BLANK_FORMULA: FormulaRow = {
+  key: '', name: '', aliases: [], unit: '', inputs: [], needs: [],
+  expression: '', validWhen: '', invalidNote: '', group: '', active: true, source: '', builtIn: false,
+};
+
+function CalculatedParameters({ onError, onNotice, mayEdit, mayRemove }: {
+  onError: (message: string | null) => void;
+  onNotice: (message: string) => void;
+  mayEdit: boolean;
+  mayRemove: boolean;
+}) {
+  const [rows, setRows] = useState<FormulaRow[] | null>(null);
+  const [editing, setEditing] = useState<FormulaRow | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try { setRows((await api<{ formulas: FormulaRow[] }>('/result-filler/formulas')).formulas); }
+    catch { /* the panel simply does not appear */ }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  if (!rows) return null;
+
+  async function act(run: () => Promise<unknown>, note: string) {
+    setBusy(true); onError(null);
+    try { await run(); onNotice(note); await load(); setEditing(null); }
+    catch (e) { onError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  const set = (patch: Partial<FormulaRow>) => setEditing(current => (current ? { ...current, ...patch } : current));
+
+  return (
+    <>
+      <Panel
+        title="Calculated parameters"
+        subtitle="Parameters worked out from results and patient details rather than measured. Each fills its box alongside the measured results."
+        actions={mayEdit && <button className="btn" onClick={() => setEditing({ ...BLANK_FORMULA })}><Plus size={13} /> Add a formula</button>}
+      >
+        {!rows.length ? <Note>No formula is configured.</Note> : (
+          <table className="data-table mw-table">
+            <thead>
+              <tr><th>Parameter</th><th>Formula</th><th>Needs</th><th>Unit</th><th>State</th><th /></tr>
+            </thead>
+            <tbody>
+              {rows.map(row => (
+                <tr key={row.key}>
+                  <td>
+                    <strong>{row.name}</strong>
+                    {row.group && <div className="mw-sub">One of several for {row.group.replace(/_/g, ' ')}</div>}
+                  </td>
+                  <td><code className="mw-code">{row.expression}</code></td>
+                  <td>{row.needs.length ? row.needs.join(', ') : '—'}</td>
+                  <td>{row.unit || '—'}</td>
+                  <td>{row.active ? 'Active' : 'Disabled'}</td>
+                  <td className="mw-right">
+                    {mayEdit && (
+                      <button className="btn ghost" disabled={busy} onClick={() => setEditing(row)}>Edit</button>
+                    )}
+                    {mayEdit && (
+                      <button
+                        className="btn ghost"
+                        disabled={busy}
+                        onClick={() => void act(
+                          () => api(`/result-filler/formulas/${row.key}`, { method: 'PUT', body: JSON.stringify({ ...row, active: !row.active }) }),
+                          `${row.name} ${row.active ? 'disabled' : 'enabled'}.`)}
+                      >{row.active ? 'Disable' : 'Enable'}</button>
+                    )}
+                    {mayRemove && !row.builtIn && (
+                      <button
+                        className="btn ghost"
+                        disabled={busy}
+                        onClick={() => void act(() => api(`/result-filler/formulas/${row.key}`, { method: 'DELETE' }), `${row.name} removed.`)}
+                      >Remove</button>
+                    )}
+                    {mayEdit && row.builtIn && (
+                      <button
+                        className="btn ghost"
+                        disabled={busy}
+                        onClick={() => void act(() => api(`/result-filler/formulas/${row.key}/restore`, { method: 'POST' }), `${row.name} restored.`)}
+                      >Restore</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
+
+      {editing && (
+        <Panel
+          title={editing.key ? `Edit ${editing.name}` : 'New formula'}
+          subtitle="Each input names a parameter and the unit the equation expects. The reading is converted to that unit before the equation sees it."
+        >
+          <div className="mw-grid">
+            <Field label="Parameter name" value={editing.name} onValue={value => set({ name: value })}
+              hint="What a result field for it is called, for instance eGFR." />
+            <Field label="Unit" value={editing.unit ?? ''} onValue={value => set({ unit: value })}
+              hint="The unit the equation produces. Leave empty for a ratio." />
+            <Field label="Other names on forms" value={editing.aliases.join(', ')}
+              onValue={value => set({ aliases: value.split(',').map(a => a.trim()).filter(Boolean) })}
+              hint="Comma separated, for forms that label the box differently." wide />
+            <Field label="Formula" value={editing.expression} onValue={value => set({ expression: value })}
+              hint="Arithmetic over the input names, plus age, female and male. For instance: urea / creatinine" wide />
+            <Field label="Inputs" value={editing.inputs.map(i => `${i.name}=${i.analyte}${i.unit ? ` in ${i.unit}` : ''}`).join('; ')}
+              onValue={value => set({
+                inputs: value.split(';').map(part => {
+                  const [left, right = ''] = part.split('=');
+                  const [analyte, unit] = right.split(/\s+in\s+/);
+                  return { name: (left || '').trim(), analyte: (analyte || '').trim(), unit: (unit || '').trim() || null };
+                }).filter(input => input.name && input.analyte),
+              })}
+              hint="Semicolon separated, as name=Parameter in unit. For instance: urea=Urea in mmol/L; creatinine=Creatinine in mmol/L" wide />
+            <Field label="Patient details needed" value={editing.needs.join(', ')}
+              onValue={value => set({ needs: value.split(',').map(n => n.trim()).filter(Boolean) })}
+              hint="Comma separated: age, sex, weight, height. Leave empty where the equation needs none." />
+            <Field label="Only when" value={editing.validWhen ?? ''} onValue={value => set({ validWhen: value })}
+              hint="A condition that must hold, for instance age >= 18. Leave empty to apply always." />
+            <Field label="Why not reported" value={editing.invalidNote ?? ''} onValue={value => set({ invalidNote: value })}
+              hint="Shown when the condition does not hold." wide />
+            <Field label="Group" value={editing.group ?? ''} onValue={value => set({ group: value })}
+              hint="Formulae sharing a group report the same parameter; only one is active at a time." />
+            <Field label="Source" value={editing.source} onValue={value => set({ source: value })}
+              hint="Where the equation comes from. Kept with every result it produces." wide />
+          </div>
+          <div className="pr-btns">
+            <button className="btn ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
+            <button
+              className="btn"
+              disabled={busy || !editing.name.trim() || !editing.expression.trim()}
+              onClick={() => void act(
+                () => (editing.key
+                  ? api(`/result-filler/formulas/${editing.key}`, { method: 'PUT', body: JSON.stringify(editing) })
+                  : api('/result-filler/formulas', { method: 'POST', body: JSON.stringify(editing) })),
+                `${editing.name} saved.`)}
+            >Save</button>
+          </div>
+        </Panel>
+      )}
+    </>
   );
 }

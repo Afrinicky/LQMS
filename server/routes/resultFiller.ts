@@ -1,20 +1,23 @@
 /**
  * The SECHLIMS Result Filler, over HTTP.
  *
- *   Used by the extension, as an enrolled browser and a signed-in person:
+ *   Used by the extension, as a signed-in person:
  *     GET  /result-filler/context            the forms this browser knows
  *     POST /result-filler/verify             does SECHLIMS know this identifier?
  *     POST /result-filler/populate           the boxes to fill, having verified
  *     POST /result-filler/outcome            what the form actually took
  *     POST /result-filler/captured           a form adapter drafted from a page
  *
- *   Used once, to enrol a browser:
- *     POST /result-filler/enrol              a pairing code for a device token
+ *   There is nothing to enrol. A browser is recorded the first time a
+ *   signed-in person uses it, so the register still names the machine behind
+ *   every fill, and the account is what authorises the work.
  *
  *   Used by an administrator, inside the middleware module:
  *     GET/POST/PUT/DELETE /result-filler/adapters
  *     GET/PUT             /result-filler/adapters/:id/fields
- *     GET/POST            /result-filler/devices, /devices/:id/pair, /revoke
+ *     GET/PATCH           /result-filler/devices, /devices/:id/revoke
+ *     GET/PUT/POST/DELETE /result-filler/formulas
+ *     GET/PUT             /result-filler/identity-rules, /reporting-precision
  *     GET                 /result-filler/activity
  *     GET                 /result-filler/overview
  *     GET                 /result-filler/package      the extension, as a zip
@@ -40,7 +43,15 @@ import {
 } from '../../shared/constants/resultFiller.js';
 import { adapterFields, buildPlan, publicAdapter, seedAdapters, type AdapterRow } from '../services/resultFiller/adapters.js';
 import { transmissionById, verifyIdentifier } from '../services/resultFiller/pending.js';
-import { checkPattern, currentIdentityRules, saveIdentityRules } from '../services/identityRules.js';
+import {
+  checkPattern, currentIdentityRules, saveIdentityRules,
+  currentPrecisionOverrides, saveReportingPrecision,
+} from '../services/identityRules.js';
+import { MAX_DECIMALS, decimalsFor } from '../../shared/constants/reportingPrecision.js';
+import { mergePatient, type DemographicInput, type PatientContext } from '../../shared/constants/patientContext.js';
+import { calculate, type CalculationOutcome } from '../../shared/constants/calculationEngine.js';
+import { evaluateFormula } from '../../shared/constants/formulaEngine.js';
+import { allFormulas, checkDraft, isBuiltIn, removeFormula, restoreFormula, saveFormula } from '../services/clinicalFormulaStore.js';
 import {
   DEFAULT_IDENTITY_RULES, IDENTITY_RULE_HINTS, IDENTITY_RULE_LABELS,
 } from '../../shared/constants/identity.js';
@@ -52,7 +63,7 @@ import {
   ANALYTE_DICTIONARY, IDENTIFIER_LABEL_RULES, IDENTIFIER_SHAPES, MATCH_FILL_THRESHOLD,
   analyteKey, canonicalAnalyte,
 } from '../../shared/constants/formIntelligence.js';
-import { browserOf, enrol, newPairingCode, nextDeviceCode, pairingExpiry, requireDevice } from '../services/resultFiller/devices.js';
+import { requireDevice } from '../services/resultFiller/devices.js';
 import { packageExtension } from '../services/resultFiller/packaging.js';
 import { serverProductName } from '../services/productName.js';
 
@@ -102,6 +113,100 @@ function recentIdentifiers(db: any): string[] {
         WHERE COALESCE(sample_id, '') != '' ORDER BY id DESC LIMIT 60`).all() as any[];
     return rows.map(row => String(row.sample_id)).filter(Boolean);
   } catch { return []; }
+}
+
+/**
+ * What the result page says about the patient, as the extension read it.
+ *
+ * Trimmed to the fields that matter and to a sane length, because this comes
+ * from a web page and a page can say anything. Nothing is interpreted here —
+ * `mergePatient` decides what a value means and what to do when two sources
+ * disagree.
+ */
+function demographicsFrom(body: any): DemographicInput {
+  const raw = (body?.detectedDemographics ?? {}) as Record<string, unknown>;
+  const take = (key: string) => {
+    const value = String(raw?.[key] ?? '').trim();
+    return value ? value.slice(0, 60) : null;
+  };
+  return {
+    patientId: take('patientId'),
+    patientName: take('patientName'),
+    sex: take('sex'),
+    birthDate: take('birthDate'),
+    age: take('age'),
+  };
+}
+
+/**
+ * The patient, from the page and the transmission together.
+ *
+ * The specimen date is the analyser's own run time where it sent one, so the
+ * age is the age at the sample rather than the age today.
+ */
+function patientFor(body: any, transmission: { demographics: any; instrumentRunAt?: string | null; receivedAt?: string | null } | null): PatientContext {
+  return mergePatient({
+    lis: demographicsFrom(body),
+    analyser: transmission ? {
+      patientId: transmission.demographics?.patientId ?? null,
+      patientName: transmission.demographics?.patientName ?? null,
+      sex: transmission.demographics?.sex ?? null,
+      birthDate: transmission.demographics?.birthDate ?? null,
+      age: transmission.demographics?.age ?? null,
+    } : null,
+    manual: (body?.manualDemographics ?? null) as DemographicInput | null,
+    specimenDate: transmission?.instrumentRunAt ?? transmission?.receivedAt ?? null,
+  });
+}
+
+/**
+ * The parameters this specimen carries that nobody measured.
+ *
+ * Run before the fill is planned, and the results are then added to the
+ * transmission's own readings — so a calculated parameter is matched to its
+ * box, converted to the box's unit and written at its reporting precision by
+ * exactly the same code as a measured one. There is no second path for a
+ * calculated result to be wrong in.
+ */
+function derive(transmission: any, patient: PatientContext, body: any): CalculationOutcome {
+  const manual: Record<string, number> = {};
+  for (const [name, raw] of Object.entries((body?.manualInputs ?? {}) as Record<string, unknown>)) {
+    const value = Number(raw);
+    if (Number.isFinite(value)) manual[String(name).slice(0, 40)] = value;
+  }
+  // Whatever the analyser measured is never calculated a second time.
+  const measured = new Set<string>();
+  for (const reading of transmission?.readings ?? []) {
+    const key = analyteKey(reading.analyte ?? reading.code ?? '');
+    if (key) measured.add(key);
+  }
+  try {
+    return calculate({
+      formulas: allFormulas(),
+      readings: transmission?.readings ?? [],
+      patient,
+      manual,
+      measured,
+    });
+  } catch {
+    return { results: [], pending: [] };
+  }
+}
+
+/** A calculated result, in the shape the planner already understands. */
+function asReadings(outcome: CalculationOutcome) {
+  return outcome.results.map(result => ({
+    code: result.analyte,
+    analyte: result.analyte,
+    value: result.unroundedValue,
+    unit: result.unit,
+    flag: null,
+    referenceRange: null,
+    altUnit: null,
+    altFactor: null,
+    calculated: true,
+    formulaKey: result.formulaKey,
+  }));
 }
 
 function candidatesFrom(body: any): IdentifierCandidate[] {
@@ -204,21 +309,13 @@ export function resultFillerRoutes() {
   // the register is never empty on a laboratory's first visit.
   try { seedAdapters(getDb()); } catch { /* a cold database seeds on the next call */ }
 
-  /* ======================================================================
-     Enrolment — the one endpoint a browser may reach before it is known
-     ====================================================================== */
-  router.post('/enrol', (req, res) => {
-    const outcome = enrol(getDb(), String(req.body?.pairingCode ?? ''), String(req.headers['user-agent'] ?? ''));
-    if ('error' in outcome) return res.status(400).json(outcome);
-    audit(req, { action: 'enrol', entity: 'rf_devices', entityId: outcome.device.id, newValue: { label: outcome.device.label } });
-    res.json({
-      token: outcome.token,
-      device: { code: outcome.device.device_code, label: outcome.device.label },
-      note: 'This browser is enrolled. Sign in with your SECHLIMS account to fill a form.',
-    });
-  });
+  /*
+   * There is no enrolment endpoint, and no endpoint a browser may reach
+   * before it is known. A browser is recorded the first time a signed-in
+   * person uses it; the account is what authorises anything.
+   */
 
-  /* Everything below needs a person. */
+  /* Everything here needs a person. */
   router.use(requireAuth);
 
   /* ======================================================================
@@ -249,7 +346,7 @@ export function resultFillerRoutes() {
    * a URL, because the extension must also check that the form's own marker is
    * on the page before claiming to recognise it. A URL alone is not a form.
    */
-  router.get('/context', requireDevice, requirePermission(F, 'view'), (req, res) => {
+  router.get('/context', requirePermission(F, 'view'), requireDevice, (req, res) => {
     const db = getDb();
     const rows = db.prepare('SELECT * FROM rf_adapters WHERE is_active = 1 ORDER BY platform, name').all() as AdapterRow[];
     const url = String(req.query.url ?? '');
@@ -286,7 +383,7 @@ export function resultFillerRoutes() {
    * a match — more so, because it is the one the person needs to see before
    * they type anything in by hand.
    */
-  router.post('/verify', requireDevice, requirePermission(F, 'view'), (req, res) => {
+  router.post('/verify', requirePermission(F, 'view'), requireDevice, (req, res) => {
     const db = getDb();
     const adapter = db.prepare('SELECT * FROM rf_adapters WHERE adapter_code = ? AND is_active = 1')
       .get(String(req.body?.adapterCode ?? '')) as AdapterRow | undefined;
@@ -313,6 +410,20 @@ export function resultFillerRoutes() {
       // the record keeps the detail.
       markers: verdict.markers,
       corroborated: verdict.corroborated,
+      // The patient, from the page and the transmission together, so the
+      // panel can show what is known and what a calculation would still need.
+      patient: (() => patientFor(req.body, verdict.transmissions[0] ?? null))(),
+      // What would be worked out from this transmission, and what any of it
+      // is still waiting for, so the bench can supply it before filling.
+      ...(() => {
+        const first = verdict.transmissions[0];
+        if (!first) return { calculated: [], pendingCalculations: [] };
+        const outcome = derive(first, patientFor(req.body, first), req.body);
+        return {
+          calculated: outcome.results.map(r => ({ analyte: r.analyte, value: r.value, unit: r.unit, formulaKey: r.formulaKey })),
+          pendingCalculations: outcome.pending,
+        };
+      })(),
       tried,
       scan: {
         identifiers,
@@ -345,7 +456,7 @@ export function resultFillerRoutes() {
    * belongs. A plan is issued only for a transmission that still matches the
    * identifier on the form at the moment the button is pressed.
    */
-  router.post('/populate', requireDevice, requirePermission(F, 'view'), (req, res) => {
+  router.post('/populate', requirePermission(F, 'view'), requireDevice, (req, res) => {
     const db = getDb();
     const adapter = db.prepare('SELECT * FROM rf_adapters WHERE adapter_code = ? AND is_active = 1')
       .get(String(req.body?.adapterCode ?? '')) as AdapterRow | undefined;
@@ -390,8 +501,19 @@ export function resultFillerRoutes() {
     let offered = 0;
     let unmatched: unknown[] = [];
 
+    /*
+     * The patient, then the parameters nobody measured, then the plan.
+     *
+     * The order matters: a calculated parameter joins the transmission's own
+     * readings before anything is matched, so it reaches its box by the same
+     * route a measured one does and is converted and rounded the same way.
+     */
+    const patient = patientFor(req.body, transmission);
+    const derived = derive(transmission, patient, req.body);
+    const withDerived = { ...transmission, readings: [...transmission.readings, ...asReadings(derived)] };
+
     if (autoDetect) {
-      const plan = planFromScan(transmission, detectedFields, {
+      const plan = planFromScan(withDerived, detectedFields, {
         fields: mappings,
         aliases: aliasIndex(db, adapter.id),
         threshold: bounded(req.body?.threshold, MATCH_FILL_THRESHOLD, 55, 100),
@@ -415,6 +537,11 @@ export function resultFillerRoutes() {
       payload = {
         mode: 'detected',
         assignments: plan.assignments,
+        // What was worked out rather than measured, with the equation and the
+        // inputs behind each, and what is still waiting for something.
+        calculated: derived.results,
+        pendingCalculations: derived.pending,
+        patient,
         // Held back because the form's unit contradicts the analyser's, with
         // the reason — so a box left alone is as visible as one that filled.
         unitReview: plan.unitReview,
@@ -426,13 +553,13 @@ export function resultFillerRoutes() {
         overwritePolicy: adapter.overwrite_policy,
       };
     } else {
-      const plan = buildPlan(adapter, mappings, transmission);
+      const plan = buildPlan(adapter, mappings, withDerived);
       if (!plan.fields.length) {
         return res.status(409).json({ error: 'Nothing in this transmission maps to a field on this form. Check the field mappings for this adapter.', status: 'no_results' });
       }
       offered = plan.fields.length;
       unmatched = plan.unmatched;
-      payload = { mode: 'configured', ...plan };
+      payload = { mode: 'configured', ...plan, calculated: derived.results, pendingCalculations: derived.pending, patient };
     }
 
     const fillUid = uuid();
@@ -473,7 +600,7 @@ export function resultFillerRoutes() {
   });
 
   /** What the form actually took. Closes the fill, and is how a repeat is seen. */
-  router.post('/outcome', requireDevice, requirePermission(F, 'view'), (req, res) => {
+  router.post('/outcome', requirePermission(F, 'view'), requireDevice, (req, res) => {
     const db = getDb();
     const fill = db.prepare('SELECT * FROM rf_fills WHERE fill_uid = ?').get(String(req.body?.fillUid ?? '')) as any;
     if (!fill) return res.status(404).json({ error: 'That fill is not on the record.' });
@@ -505,7 +632,7 @@ export function resultFillerRoutes() {
    * Saved INACTIVE, always. What the extension captured is a starting point
    * somebody reviews, not a form the next person at the bench is filled from.
    */
-  router.post('/captured', requireDevice, requirePermission(F, 'edit'), (req, res) => {
+  router.post('/captured', requirePermission(F, 'edit'), requireDevice, (req, res) => {
     const db = getDb();
     const name = text(req.body?.name, 120) ?? 'Captured form';
     const url = text(req.body?.url, 500) ?? '';
@@ -600,6 +727,97 @@ export function resultFillerRoutes() {
     if (!barcodeCheck.ok) return res.status(400).json({ error: `${IDENTITY_RULE_LABELS.barcode}: ${barcodeCheck.note}` });
 
     res.json({ rules: saveIdentityRules(getDb, { patientId, barcode }) });
+  });
+
+  /* ==========================================================================
+     Reporting precision
+     --------------------------------------------------------------------------
+     How many decimal places each parameter is written to. The built-in
+     convention applies unless the laboratory overrides it.
+     ======================================================================== */
+  router.get('/reporting-precision', requirePermission(F, 'view'), (_req, res) => {
+    /*
+     * The parameters this laboratory has actually received, each with the
+     * precision that would be applied, so an administrator sees the effect
+     * rather than a table of rules in the abstract.
+     */
+    let seen: Array<{ analyte: string; unit: string | null; decimals: number | null }> = [];
+    try {
+      const rows = getDb().prepare(`SELECT parsed_values FROM instrument_messages
+          WHERE COALESCE(parsed_values, '') != '' ORDER BY id DESC LIMIT 200`).all() as any[];
+      const index = new Map<string, { analyte: string; unit: string | null; decimals: number | null }>();
+      for (const row of rows) {
+        for (const value of json<any[]>(row.parsed_values, [])) {
+          const analyte = String(value?.analyte ?? value?.code ?? '').trim();
+          if (!analyte) continue;
+          const unit = value?.unit ? String(value.unit) : null;
+          const key = `${analyte}|${unit ?? ''}`;
+          if (!index.has(key)) index.set(key, { analyte, unit, decimals: decimalsFor(analyte, unit) });
+        }
+      }
+      seen = [...index.values()].sort((a, b) => a.analyte.localeCompare(b.analyte)).slice(0, 120);
+    } catch { seen = []; }
+    res.json({ overrides: currentPrecisionOverrides(), maxDecimals: MAX_DECIMALS, parameters: seen });
+  });
+
+  router.put('/reporting-precision', requirePermission(F, 'edit'), (req, res) => {
+    try {
+      res.json({ overrides: saveReportingPrecision(getDb, (req.body?.overrides ?? {}) as Record<string, unknown>) });
+    } catch (error) {
+      res.status(400).json({ error: (error as Error).message });
+    }
+  });
+
+  /* ==========================================================================
+     Calculated parameters
+     --------------------------------------------------------------------------
+     The formulae for parameters no analyser measures. Each declares the unit
+     its equation was written for, so whatever unit a machine reports in, the
+     equation is fed the number it expects.
+     ======================================================================== */
+  router.get('/formulas', requirePermission(F, 'view'), (_req, res) => {
+    res.json({
+      formulas: allFormulas().map(formula => ({ ...formula, builtIn: isBuiltIn(formula.key) })),
+    });
+  });
+
+  router.put('/formulas/:key', requirePermission(F, 'edit'), (req, res) => {
+    try {
+      res.json({ formula: saveFormula({ ...(req.body ?? {}), key: String(req.params.key) }) });
+    } catch (error) { res.status(400).json({ error: (error as Error).message }); }
+  });
+
+  router.post('/formulas', requirePermission(F, 'edit'), (req, res) => {
+    try {
+      res.status(201).json({ formula: saveFormula((req.body ?? {}) as any) });
+    } catch (error) { res.status(400).json({ error: (error as Error).message }); }
+  });
+
+  router.delete('/formulas/:key', requirePermission(F, 'void_archive'), (req, res) => {
+    try { removeFormula(String(req.params.key)); res.json({ ok: true }); }
+    catch (error) { res.status(400).json({ error: (error as Error).message }); }
+  });
+
+  router.post('/formulas/:key/restore', requirePermission(F, 'edit'), (req, res) => {
+    const formula = restoreFormula(String(req.params.key));
+    if (!formula) return res.status(404).json({ error: 'That is not one of the formulae this system ships with.' });
+    res.json({ formula });
+  });
+
+  /** Try a formula against figures somebody types in, before it is saved. */
+  router.post('/formulas/try', requirePermission(F, 'view'), (req, res) => {
+    const draft = (req.body?.formula ?? {}) as any;
+    const verdict = checkDraft(draft);
+    if (!verdict.ok) return res.status(400).json({ error: verdict.error });
+    const values: Record<string, number> = {};
+    for (const [name, raw] of Object.entries((req.body?.values ?? {}) as Record<string, unknown>)) {
+      const value = Number(raw);
+      if (Number.isFinite(value)) values[String(name)] = value;
+    }
+    const outcome = evaluateFormula(String(draft.expression ?? ''), values);
+    res.json(outcome.ok
+      ? { ok: true, value: outcome.value, used: outcome.used }
+      : { ok: false, error: outcome.error, missing: outcome.missing ?? [] });
   });
 
   router.get('/adapters', requirePermission(F, 'view'), (_req, res) => {
@@ -893,29 +1111,21 @@ export function resultFillerRoutes() {
         ORDER BY CASE d.state WHEN 'pending' THEN 0 WHEN 'enrolled' THEN 1 ELSE 2 END, d.id DESC`).all());
   });
 
-  router.post('/devices', requirePermission(F, 'edit'), (req, res) => {
-    const db = getDb();
-    const label = text(req.body?.label, 120);
-    if (!label) return res.status(400).json({ error: 'Name the computer this extension is for.' });
-    const code = nextDeviceCode(db);
-    const pairing = newPairingCode();
-    const inserted = db.prepare(`INSERT INTO rf_devices (device_code, label, location, section_id, pairing_code, pairing_expires_at, note, created_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(code, label, text(req.body?.location, 120), req.body?.sectionId ? Number(req.body.sectionId) : null,
-        pairing, pairingExpiry(), text(req.body?.note, 400), req.user!.id);
-    audit(req, { action: 'create', entity: 'rf_devices', entityId: Number(inserted.lastInsertRowid), newValue: { label } });
-    res.status(201).json({ id: Number(inserted.lastInsertRowid), deviceCode: code, pairingCode: pairing });
-  });
-
-  router.post('/devices/:id/pair', numericOnly, requirePermission(F, 'edit'), (req, res) => {
+  /*
+   * A browser is not created here. It records itself the first time somebody
+   * signs in and uses it, so this register is a list of what HAS been used —
+   * which is what an audit wants — rather than a list of what somebody
+   * intended to use. Renaming and revoking remain.
+   */
+  router.patch('/devices/:id', numericOnly, requirePermission(F, 'edit'), (req, res) => {
     const db = getDb();
     const row = db.prepare('SELECT * FROM rf_devices WHERE id = ?').get(req.params.id) as any;
     if (!row) return res.status(404).json({ error: 'That browser is not on the register.' });
-    const pairing = newPairingCode();
-    db.prepare(`UPDATE rf_devices SET pairing_code = ?, pairing_expires_at = ?, state = 'pending', token_hash = NULL WHERE id = ?`)
-      .run(pairing, pairingExpiry(), row.id);
-    audit(req, { action: 'repair', entity: 'rf_devices', entityId: row.id, newValue: { label: row.label } });
-    res.json({ pairingCode: pairing, note: 'The previous enrolment on this browser no longer works.' });
+    const label = text(req.body?.label, 120) ?? row.label;
+    db.prepare('UPDATE rf_devices SET label = ?, location = ?, note = ? WHERE id = ?')
+      .run(label, text(req.body?.location, 120) ?? row.location, text(req.body?.note, 400) ?? row.note, row.id);
+    audit(req, { action: 'update', entity: 'rf_devices', entityId: row.id, newValue: { label } });
+    res.json({ ok: true });
   });
 
   router.post('/devices/:id/revoke', numericOnly, requirePermission(F, 'edit'), (req, res) => {

@@ -1,16 +1,27 @@
 /**
- * Enrolling a browser, and recognising it afterwards.
+ * Recognising a browser, and recording which one it was.
  *
- * The extension carries two credentials and they answer two different
- * questions. The DEVICE token says this browser was enrolled by an
- * administrator and may ask SECHLIMS for pending results; the person's ordinary
- * session token says who is filling the form. Either may be withdrawn without
- * the other, and the fill register records both.
+ * ----------------------------------------------------------------------------
+ * What changed, and why
+ * ----------------------------------------------------------------------------
+ * A browser used to be ENROLLED before it could do anything: an administrator
+ * generated a pairing code in SECHLIMS, read it to whoever was at the bench,
+ * and they typed it into the extension's options. Two people and a code, once
+ * per computer, before a single result could be filled — and if the extension
+ * was reinstalled, again.
  *
- * Enrolment is a one-time pairing code, short-lived, shown once in the settings
- * screen and exchanged for a token the browser keeps. The token is stored as a
- * hash: the register can prove which device asked without holding anything that
- * would let somebody impersonate it.
+ * It bought less than it cost. The browser proved only that somebody had once
+ * been given a code; WHO is filling a form was always the session token's
+ * question, and the account's permissions were always what actually decided
+ * what could be done. The pairing step guarded a door beside an open one.
+ *
+ * So the account is the control. Install the extension, sign in, fill. The
+ * browser is still recorded — silently, the first time it is seen — so every
+ * fill in the register still names the machine as well as the person, and a
+ * browser can still be revoked.
+ *
+ * The token is stored as a hash: the register can prove which browser asked
+ * without holding anything that would let somebody impersonate it.
  */
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
@@ -105,23 +116,58 @@ export function enrol(db: any, pairingCode: string, userAgent: string | null): {
  * because "the extension stopped working" is otherwise indistinguishable from
  * "this device was revoked this morning".
  */
+/** The response header a newly recorded browser's token comes back on. */
+export const DEVICE_ISSUED_HEADER = 'x-sechlims-device-issued';
+
+/**
+ * Which browser this is, recording it the first time it is seen.
+ *
+ * Runs AFTER the permission check, so there is always a signed-in person
+ * behind a registration and an unauthenticated request can never create a
+ * row. A browser that has been revoked stays revoked: it is told so rather
+ * than quietly registered again under a new name, which would make revoking
+ * one pointless.
+ */
 export function requireDevice(req: Request, res: Response, next: NextFunction) {
-  const token = String(req.headers[DEVICE_HEADER] ?? '').trim();
-  if (!token) {
-    return res.status(401).json({ error: 'This browser is not enrolled. Open the extension options and enter a pairing code from SECHLIMS.', code: 'device_missing' });
-  }
   const db = getDb();
-  const row = db.prepare('SELECT id, device_code, label, state, section_id FROM rf_devices WHERE token_hash = ?').get(hashToken(token)) as any;
-  if (!row) {
-    return res.status(401).json({ error: 'This browser is no longer enrolled. Ask an administrator to pair it again.', code: 'device_unknown' });
+  const token = String(req.headers[DEVICE_HEADER] ?? '').trim();
+
+  if (token) {
+    const row = db.prepare('SELECT id, device_code, label, state, section_id FROM rf_devices WHERE token_hash = ?')
+      .get(hashToken(token)) as any;
+    if (row && row.state !== 'enrolled') {
+      return res.status(403).json({
+        error: `This browser was ${row.state} by an administrator. Ask for it to be allowed again.`,
+        code: 'device_revoked',
+      });
+    }
+    if (row) {
+      req.fillerDevice = row as EnrolledDevice;
+      try {
+        db.prepare('UPDATE rf_devices SET last_seen_at = CURRENT_TIMESTAMP, last_seen_ip = ? WHERE id = ?')
+          .run(String(req.ip ?? '').slice(0, 60), row.id);
+      } catch { /* the register's convenience, not the request's business */ }
+      return next();
+    }
+    // A token nothing recognises: the browser was reinstalled, or the record
+    // was cleared. Treated as a browser nobody has seen, and recorded below.
   }
-  if (row.state !== 'enrolled') {
-    return res.status(403).json({ error: `This browser’s enrolment was ${row.state}. Ask an administrator to pair it again.`, code: 'device_revoked' });
-  }
-  req.fillerDevice = row as EnrolledDevice;
+
   try {
-    db.prepare('UPDATE rf_devices SET last_seen_at = CURRENT_TIMESTAMP, last_seen_ip = ? WHERE id = ?')
-      .run(String(req.ip ?? '').slice(0, 60), row.id);
-  } catch { /* the register's convenience, not the request's business */ }
-  next();
+    const issued = newDeviceToken();
+    const label = browserOf(String(req.headers['user-agent'] ?? '')) || 'Browser';
+    const inserted = db.prepare(`INSERT INTO rf_devices
+        (device_code, label, state, token_hash, enrolled_at, last_seen_at, last_seen_ip)
+        VALUES (?, ?, 'enrolled', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)`)
+      .run(nextDeviceCode(db), label, hashToken(issued), String(req.ip ?? '').slice(0, 60));
+    const row = db.prepare('SELECT id, device_code, label, state, section_id FROM rf_devices WHERE id = ?')
+      .get(Number(inserted.lastInsertRowid)) as any;
+    req.fillerDevice = row as EnrolledDevice;
+    // Handed back once. The extension keeps it so the register can recognise
+    // this browser again rather than recording a new one on every request.
+    res.setHeader(DEVICE_ISSUED_HEADER, issued);
+    return next();
+  } catch (error) {
+    return res.status(500).json({ error: `This browser could not be recorded: ${(error as Error).message}` });
+  }
 }

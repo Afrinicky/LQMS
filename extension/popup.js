@@ -46,20 +46,16 @@ async function paint() {
   $('host-line').textContent = state.host || 'No address set';
   $('state-host').textContent = state.host || '—';
 
-  const device = $('state-device');
-  device.textContent = state.enrolled ? 'Enrolled' : 'Not enrolled';
-  device.className = `chip ${state.enrolled ? 'ok' : 'warn'}`;
-
   const user = $('state-user');
   user.textContent = state.signedIn ? (state.user?.fullName || state.user?.username || 'Yes') : 'No';
   user.className = `chip ${state.signedIn ? 'ok' : 'warn'}`;
 
-  $('enrol').classList.toggle('hidden', state.enrolled || !state.host);
-  $('signin').classList.toggle('hidden', !state.enrolled || state.signedIn);
+  // Nothing to enrol and no code to type: sign in and fill.
+  $('signin').classList.toggle('hidden', state.signedIn || !state.host);
   $('page').classList.remove('hidden');
   $('packaged').textContent = state.host ? new URL(state.host).host : 'SECHLIMS';
 
-  if (!state.host) say('Set the SECHLIMS address in Settings before enrolling this browser.');
+  if (!state.host) say('Set the SECHLIMS address in Settings before signing in.');
   await paintPage();
 }
 
@@ -97,7 +93,6 @@ async function paintPage() {
     allow: 'Show the filler on this site',
     inject: 'Show the filler on this page now',
     settings: 'Open settings',
-    enrol: 'Enter a pairing code',
     signin: 'Sign in',
     teach: 'Teach this form',
   };
@@ -129,16 +124,6 @@ async function allowThisSite() {
 /* ============================================================================
    Actions
    ========================================================================= */
-$('enrol-go').addEventListener('click', async () => {
-  say('');
-  const code = $('pairing').value.trim();
-  if (!code) { say('Enter the pairing code.'); return; }
-  const response = await ask('enrol', { pairingCode: code });
-  if (!response.ok) { say(response.error); return; }
-  say(response.data.note || 'This browser is enrolled.', 'notice');
-  await paint();
-});
-
 $('signin-go').addEventListener('click', async () => {
   say('');
   const response = await ask('signIn', { username: $('username').value.trim(), password: $('password').value });
@@ -161,9 +146,9 @@ $('fix').addEventListener('click', async () => {
     await paintPage();
     return;
   }
-  if (fixAction === 'settings' || fixAction === 'enrol' || fixAction === 'signin') {
+  if (fixAction === 'settings' || fixAction === 'signin') {
     if (fixAction === 'settings') { chrome.runtime.openOptionsPage(); return; }
-    $(fixAction === 'enrol' ? 'pairing' : 'username')?.focus();
+    $('username')?.focus();
     return;
   }
   if (fixAction === 'teach') { $('capture').click(); }

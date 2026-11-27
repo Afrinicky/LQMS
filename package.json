@@ -102,7 +102,11 @@
     "check:iqc-series": "node scripts/iqc-series-check.mjs",
     "check:link-form": "node scripts/link-form-check.mjs",
     "check:bt1500-export": "npx tsx scripts/bt1500-export-check.mjs",
-    "check:result-identity": "npx tsx scripts/result-identity-check.mjs"
+    "check:result-identity": "npx tsx scripts/result-identity-check.mjs",
+    "check:harmonisation": "npx tsx scripts/result-harmonisation-check.mjs",
+    "check:patient-context": "npx tsx scripts/patient-context-check.mjs",
+    "check:calculated": "npx tsx scripts/calculated-parameters-check.mjs",
+    "check:filler-access": "npx tsx scripts/filler-access-check.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",

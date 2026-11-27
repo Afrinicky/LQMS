@@ -1,6 +1,6 @@
 /**
  * Settings for this browser: where SECHLIMS is, whether this browser is
- * enrolled, and which sites the filler may show itself on.
+ * signed in, and which sites the filler may show itself on.
  *
  * Site permission is asked for here rather than assumed at install, so the
  * extension can see a page only where somebody has said it may.
@@ -30,8 +30,6 @@ async function paint() {
   state = response.data;
 
   $('host').value = state.host || '';
-  $('device-state').textContent = state.enrolled ? 'Enrolled' : 'Not enrolled';
-  $('device-state').className = `chip ${state.enrolled ? 'ok' : 'warn'}`;
   $('bubble-state').textContent = state.bubbleEnabled ? 'On' : 'Off';
   $('bubble-state').className = `chip ${state.bubbleEnabled ? 'ok' : 'warn'}`;
   $('toggle-bubble').textContent = state.bubbleEnabled ? 'Turn the bubble off' : 'Turn the bubble on';
@@ -45,15 +43,6 @@ $('save-host').addEventListener('click', async () => {
   const response = await ask('setHost', { host: $('host').value });
   if (!response.ok) { say(response.error); return; }
   say('Address saved.', 'notice');
-  await paint();
-});
-
-$('enrol').addEventListener('click', async () => {
-  say('');
-  const response = await ask('enrol', { pairingCode: $('pairing').value.trim() });
-  if (!response.ok) { say(response.error); return; }
-  $('pairing').value = '';
-  say(response.data.note || 'This browser is enrolled.', 'notice');
   await paint();
 });
 

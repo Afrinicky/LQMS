@@ -15,6 +15,9 @@
 import {
   DEFAULT_IDENTITY_RULES, setIdentityRules, identityRules, type IdentityRules,
 } from '../../shared/constants/identity.js';
+import {
+  MAX_DECIMALS, precisionOverrides, setPrecisionOverrides,
+} from '../../shared/constants/reportingPrecision.js';
 
 type DB = any;
 type DbGetter = () => DB;
@@ -82,4 +85,54 @@ export function saveIdentityRules(getDb: DbGetter, rules: Partial<IdentityRules>
       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`)
     .run(KEY, JSON.stringify(next));
   return setIdentityRules(next);
+}
+
+
+/* ============================================================================
+   Reporting precision
+   ----------------------------------------------------------------------------
+   How many decimal places each parameter is written to. The built-in table
+   follows the ordinary convention — creatinine as a whole number in umol/L
+   and to two places in mg/dL, enzymes as whole numbers — and a laboratory
+   that reports differently overrides the entries it disagrees with.
+   ========================================================================= */
+const PRECISION_KEY = 'reporting.precision';
+
+/** Adopt the stored overrides. Safe before anything has been saved. */
+export function installReportingPrecision(getDb: DbGetter): Record<string, number> {
+  try {
+    const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(PRECISION_KEY) as
+      { value: string } | undefined;
+    setPrecisionOverrides(row?.value ? JSON.parse(row.value) : {});
+  } catch {
+    setPrecisionOverrides({});
+  }
+  return precisionOverrides();
+}
+
+export function currentPrecisionOverrides(): Record<string, number> {
+  return precisionOverrides();
+}
+
+/**
+ * Save and adopt. A key is `ANALYTE` or `ANALYTE|UNIT`; a value outside
+ * 0 to MAX_DECIMALS is refused rather than stored, since a result written to
+ * nine places is the fault this exists to correct.
+ */
+export function saveReportingPrecision(getDb: DbGetter, rules: Record<string, unknown>): Record<string, number> {
+  const next: Record<string, number> = {};
+  for (const [key, raw] of Object.entries(rules ?? {})) {
+    const name = String(key).trim().toUpperCase();
+    const decimals = Number(raw);
+    if (!name) continue;
+    if (!Number.isInteger(decimals) || decimals < 0 || decimals > MAX_DECIMALS) {
+      throw new Error(`${name}: decimal places must be a whole number between 0 and ${MAX_DECIMALS}.`);
+    }
+    next[name] = decimals;
+  }
+  getDb().prepare(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`)
+    .run(PRECISION_KEY, JSON.stringify(next));
+  setPrecisionOverrides(next);
+  return precisionOverrides();
 }

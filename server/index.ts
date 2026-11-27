@@ -82,7 +82,8 @@ import http from 'node:http';
 import https from 'node:https';
 import { ensureDataDirs, getDb } from './db/database.js';
 import { installModelRegistry } from './services/instrumentModels.js';
-import { installIdentityRules } from './services/identityRules.js';
+import { installIdentityRules, installReportingPrecision } from './services/identityRules.js';
+import { installFormulaStore } from './services/clinicalFormulaStore.js';
 import { seedShippedIntervals } from './services/resultFiller/referenceRanges.js';
 import { startBackgroundServices } from './services/backgroundJobs.js';
 import { requireMiddlewareOn } from './services/middlewareSwitch.js';
@@ -127,6 +128,16 @@ export function createApiServer() {
    * result filler all read a value the same way.
    */
   installIdentityRules(getDb);
+  /*
+   * How many decimal places each parameter is reported to. Loaded here so the
+   * filler, the report and the bridge all write a reading the same way.
+   */
+  installReportingPrecision(getDb);
+  /*
+   * The formulae for parameters no analyser measures. The built-in catalogue
+   * serves until a laboratory edits, disables or adds to it.
+   */
+  installFormulaStore(getDb);
   /*
    * The reference intervals this system ships with, loaded once so a report
    * has ranges the first time it is printed. It writes only where the

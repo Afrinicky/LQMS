@@ -507,7 +507,125 @@
 
   /** One pass over the page: what identifies it, and what it is asking for. */
   function scanPage() {
-    return { identifiers: detectIdentifiers(), fields: detectFields() };
+    return { identifiers: detectIdentifiers(), fields: detectFields(), demographics: detectDemographics() };
+  }
+
+  /* ---- who the patient is ------------------------------------------------ */
+
+  /**
+   * The patient's details, read off the result page.
+   *
+   * A derived result often needs the patient and not only the specimen: an
+   * eGFR needs an age and a sex, and the analyser usually has neither. The
+   * LIS does, printed at the top of the very page being filled.
+   *
+   * Read by LABEL rather than by position, because no two LIS products lay
+   * this out the same way. Nothing here is specific to one of them: a caption
+   * reading "Sex", "Gender", "DOB" or "Date of Birth" is what is looked for,
+   * and the value is whatever follows it — the rest of its own text, the next
+   * cell, or the next node along, exactly as identifiers are already read.
+   *
+   * Nothing is inferred from a name and nothing is guessed. A field this does
+   * not find is reported absent, and the engine then asks for it rather than
+   * assuming one.
+   */
+  const DEMOGRAPHIC_LABELS = [
+    ['sex', /^(sex|gender)$/i],
+    ['age', /^age$/i],
+    ['birthDate', /^(d\.?o\.?b\.?|date of birth|birth date|birthdate|birth)$/i],
+    ['patientName', /^(patient name|name of patient|full name)$/i],
+    ['specimenDate', /^(specimen date|sample date|collection date|collected|date collected|attendance date|visit date)$/i],
+  ];
+
+  function detectDemographics() {
+    const out = {};
+    const captions = document.querySelectorAll('b, strong, label, th, td, span, div, dt, p');
+    for (const caption of captions) {
+      if (elements.host && elements.host.contains(caption)) continue;
+      const own = squash(Array.from(caption.childNodes)
+        .filter(node => node.nodeType === 3).map(node => node.textContent).join(' '));
+      const whole = squash(caption.textContent);
+      const label = (own || whole).replace(/[:?\s]+$/, '');
+      if (!label || label.length > 32) continue;
+
+      const field = DEMOGRAPHIC_LABELS.find(([, pattern]) => pattern.test(label));
+      if (!field || out[field[0]]) continue;
+
+      /*
+       * The value is what follows the caption, and only that.
+       *
+       * The walk stops at the first element sibling. A definition list reads
+       * <dt>Gender</dt><dd>NA</dd><dt>D.O.B.</dt>, and a walk that kept going
+       * past the empty <dd> would take the NEXT FIELD'S LABEL as this field's
+       * value — recording the sex as "D.O.B.". A caption is never a value, so
+       * one that looks like a label is refused outright as well.
+       */
+      const candidates = [];
+      if (whole.length > label.length) candidates.push(whole.slice(label.length));
+      let node = caption.nextSibling;
+      while (node) {
+        if (node.nodeType === 3) { if (squash(node.textContent)) candidates.push(squash(node.textContent)); }
+        else if (node.nodeType === 1) { candidates.push(squash(node.textContent)); break; }
+        node = node.nextSibling;
+      }
+      if (caption.htmlFor) {
+        const target = document.getElementById(caption.htmlFor);
+        if (target) candidates.push(textOf(target));
+      }
+      for (const candidate of candidates) {
+        const value = squash(candidate).replace(/^[:\-\u2013?\s]+/, '').slice(0, 60);
+        if (!value || /^(na|n\/a|nil|none|unknown|-{1,2})$/i.test(value)) continue;
+        if (DEMOGRAPHIC_LABELS.some(([, pattern]) => pattern.test(value.replace(/[:?\s]+$/, '')))) continue;
+        out[field[0]] = value;
+        break;
+      }
+    }
+
+    /*
+     * A patient header that labels nothing.
+     *
+     * LHIMS prints the name as a heading and the sex, age and date of birth
+     * as bare text beneath it, with no captions at all. Those shapes are
+     * unmistakable on their own — "Male", "72 Year(s)", a dd-mm-yyyy date —
+     * so they are read where a label did not supply them, and only from a
+     * block that also holds one of the others, so a date somewhere else on
+     * the page cannot be taken for a date of birth.
+     */
+    if (!out.sex || !out.age || !out.birthDate) readPatientHeader(out);
+    return out;
+  }
+
+  function readPatientHeader(out) {
+    const SEX = /\b(male|female)\b/i;
+    const AGE = /\b(\d{1,3})\s*(?:year|yr)s?\b/i;
+    const DATE = /\b(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b/;
+
+    /*
+     * The block that holds the MOST of the three, and the tightest such block.
+     *
+     * Most first, then shortest: a header holding sex, age and date of birth
+     * contains a smaller element holding only sex and age, and taking the
+     * shortest match outright would settle on that one and lose the date.
+     */
+    let best = null;
+    let bestScore = 0;
+    for (const block of document.querySelectorAll('div, td, section, header, li')) {
+      if (elements.host && elements.host.contains(block)) continue;
+      const text = squash(block.textContent);
+      if (!text || text.length > 260) continue;
+      // Two of the three together is what makes this the patient's own block.
+      const score = (SEX.test(text) ? 1 : 0) + (AGE.test(text) ? 1 : 0) + (DATE.test(text) ? 1 : 0);
+      if (score < 2) continue;
+      if (score > bestScore || (score === bestScore && best && text.length < best.length)) {
+        best = text;
+        bestScore = score;
+      }
+    }
+    if (!best) return;
+
+    if (!out.sex) { const m = SEX.exec(best); if (m) out.sex = m[1]; }
+    if (!out.age) { const m = AGE.exec(best); if (m) out.age = m[1]; }
+    if (!out.birthDate) { const m = DATE.exec(best); if (m) out.birthDate = m[1]; }
   }
 
   /**
@@ -559,6 +677,16 @@
   /* ==========================================================================
      The bubble
      ======================================================================= */
+  /*
+   * Two strokes and a dot: a transmission arriving. Hand-drawn because a
+   * content script cannot reach an icon library at runtime, which is the one
+   * place drawing a glyph is the honest option rather than the lazy one.
+   */
+  const LIVE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+    + ' stroke-width="1.8" stroke-linecap="round" aria-hidden="true">'
+    + '<path d="M5 8a9 9 0 0 0 0 8M19 8a9 9 0 0 1 0 8M8.5 10.5a4 4 0 0 0 0 3M15.5 10.5a4 4 0 0 1 0 3"/>'
+    + '<circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>';
+
   const PANEL_CSS = `
 :host { all: initial; }
 *, *::before, *::after { box-sizing: border-box; }
@@ -579,25 +707,46 @@
 .fab .dot.busy { background: #38BDF8; animation: pulse 1.1s ease-in-out infinite; }
 @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
 
+/* Keyboard focus, on everything that takes it. The panel sits on somebody
+   else's page, so it cannot rely on that page having sane focus styles. */
+.wrap button:focus-visible, .wrap input:focus-visible, .wrap select:focus-visible {
+  outline: 2px solid #2DB7B2; outline-offset: 2px; }
+
+/* Somebody who has asked for less motion gets none of it. The pulsing status
+   dot is the only thing here that moves on its own, and it carries no
+   information the colour does not. */
+@media (prefers-reduced-motion: reduce) {
+  .wrap *, .wrap *::before, .wrap *::after {
+    animation-duration: .001ms !important; animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important; }
+}
+
 .panel { width: 376px; max-width: 94vw; max-height: 78vh; display: flex; flex-direction: column;
   background: #fff; border: 1px solid #D5DEEC; border-radius: 16px; overflow: hidden;
   box-shadow: 0 18px 46px rgba(10, 22, 44, .28); }
 .hd { display: flex; align-items: center; gap: 10px; padding: 11px 12px; cursor: grab; touch-action: none;
-  background: linear-gradient(90deg, #16284B, #1B3A6B); color: #EAF1FF; }
+  background: #16284B; color: #EAF1FF; }
 .hd:active { cursor: grabbing; }
 .hd .av { width: 32px; height: 32px; border-radius: 50%; flex: 0 0 auto; display: flex; align-items: center;
   justify-content: center; background: radial-gradient(circle at 30% 25%, #2A5CA8, #13315F); }
 .hd .ti { flex: 1; min-width: 0; line-height: 1.2; }
 .hd .ti strong { display: block; font-size: 13px; font-weight: 650; }
 .hd .ti small { display: block; font-size: 10.5px; color: #A8BEE2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hd button { background: transparent; border: 0; color: #CFE0FF; cursor: pointer; padding: 4px; border-radius: 6px; display: flex; }
+.hd button { background: transparent; border: 0; color: #CFE0FF; cursor: pointer; padding: 4px; border-radius: 8px;
+  display: flex; align-items: center; }
 .hd button:hover { background: rgba(255,255,255,.14); }
 
 .body { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; background: #F7F9FC; }
 .row { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
 .row span { color: #64748B; min-width: 74px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; }
 .row strong { font-weight: 650; word-break: break-word; }
-.card { background: #fff; border: 1px solid #E2E8F0; border-radius: 11px; padding: 10px 11px; display: flex;
+.needrow { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+.needrow span { color: #64748B; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; flex: 1; }
+.needrow input { width: 96px; padding: 5px 7px; font: inherit; font-size: 12px; color: #16202E;
+  border: 1px solid #CBD5E1; border-radius: 8px; background: #fff; }
+.needrow input:focus { outline: 2px solid #2DB7B2; outline-offset: 1px; border-color: #2DB7B2; }
+.hint { display: block; margin-top: 7px; color: #64748B; font-size: 10.5px; }
+.card { background: #fff; border: 1px solid #E2E8F0; border-radius: 10px; padding: 10px 11px; display: flex;
   flex-direction: column; gap: 7px; }
 .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px;
   font-size: 10.5px; font-weight: 700; letter-spacing: .02em; background: #EEF2F7; color: #475569; }
@@ -609,7 +758,7 @@
 .msg.crit { color: #B91C1C; }
 .msg.warn { color: #B45309; }
 .results { list-style: none; margin: 0; padding: 0; max-height: 148px; overflow-y: auto;
-  border: 1px solid #E2E8F0; border-radius: 9px; background: #fff; }
+  border: 1px solid #E2E8F0; border-radius: 10px; background: #fff; }
 .results li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 9px; font-size: 11.5px;
   border-bottom: 1px solid #F1F5F9; }
 .results li:last-child { border-bottom: 0; }
@@ -650,7 +799,13 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
   const state = {
     adapter: null,
     /** What the last scan of the page found. */
-    scan: { identifiers: [], fields: [] },
+    scan: { identifiers: [], fields: [], demographics: {} },
+    /**
+     * Patient details typed in here because nothing else holds them — a
+     * weight for a creatinine clearance, an age the register never recorded.
+     * They last as long as the panel is open and are never saved.
+     */
+    manualInputs: {},
     verdict: null,
     busy: false,
     open: false,
@@ -714,6 +869,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         <div class="hd">
           <span class="av">${ICON}</span>
           <span class="ti"><strong>SECHLIMS Result Filler</strong><small class="form-name">Checking this page…</small></span>
+          <button class="live" title="Live transmissions">${LIVE}</button>
           <button class="close" title="Close">${CLOSE}</button>
         </div>
         <div class="body"></div>
@@ -734,10 +890,17 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       body: wrap.querySelector('.body'),
       footer: wrap.querySelector('.ft'),
       close: wrap.querySelector('.close'),
+      live: wrap.querySelector('.live'),
     };
 
     elements.fab.addEventListener('click', event => { if (!dragged) { event.stopPropagation(); toggle(true); } });
     elements.close.addEventListener('click', () => toggle(false));
+    // Opens the live transmission view on the host. Nothing is drawn here:
+    // the view already exists and is where the bench already looks.
+    elements.live.addEventListener('click', event => {
+      event.stopPropagation();
+      void ask('openLive');
+    });
     draggable(elements.fab);
     draggable(elements.header);
     restorePosition();
@@ -848,6 +1011,54 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
    * ASTM fills its abnormality field on every result, and on a normal one it
    * says N. Painting that red turns a clean count into a wall of alarms.
    */
+  /*
+   * Age and sex, where the page supplied them.
+   *
+   * Shown because a derived result depends on them, so the bench can see at a
+   * glance what a calculation had to work with. One line, and nothing at all
+   * when there is nothing to say.
+   */
+  function patientLine() {
+    const patient = state.verdict?.patient;
+    if (!patient) return '';
+    const parts = [];
+    if (patient.sex) parts.push(patient.sex === 'M' ? 'Male' : 'Female');
+    if (patient.age !== null && patient.age !== undefined) parts.push(`${patient.age} yr`);
+    if (!parts.length) return '';
+    const conflict = (patient.conflicts || []).length
+      ? `<span class="flag warn">${escapeHtml((patient.conflicts || []).map(c => c.field).join(', '))} differs</span>` : '';
+    return `<div class="row"><span>Patient details</span><strong>${escapeHtml(parts.join(' · '))}${conflict}</strong></div>`;
+  }
+
+  /*
+   * A calculation that cannot run yet, and what it is waiting for.
+   *
+   * A patient detail nobody holds can be supplied here and the calculation
+   * then completes. Everything else fills meanwhile — nothing waits on this.
+   * A missing RESULT is not asked for: that is a parameter the analyser did
+   * not send, and typing one in would put a number nobody measured into a
+   * patient's record.
+   */
+  const NEED_LABELS = { age: 'Age in years', sex: 'Sex', weight: 'Weight in kg', height: 'Height in cm' };
+
+  function pendingBlock() {
+    const pending = (state.verdict?.pendingCalculations || []).filter(p => (p.missingPatient || []).length);
+    if (!pending.length) return '';
+    const wanted = [...new Set(pending.flatMap(p => p.missingPatient || []))];
+    const rows = wanted.map(need => `
+      <label class="needrow">
+        <span>${escapeHtml(NEED_LABELS[need] || need)}</span>
+        <input class="need" data-need="${escapeHtml(need)}" type="${need === 'sex' ? 'text' : 'number'}"
+          value="${escapeHtml(state.manualInputs[need] || '')}"
+          placeholder="${need === 'sex' ? 'M or F' : ''}" />
+      </label>`).join('');
+    return `<div class="card">
+      <div class="row"><span>Awaiting</span><strong>${escapeHtml(pending.map(p => p.analyte).join(', '))}</strong></div>
+      ${rows}
+      <small class="hint">Supply these and press Re-check. Everything else fills without them.</small>
+    </div>`;
+  }
+
   function flagTone(flag) {
     const raw = String(flag ?? '').trim().toUpperCase();
     if (!raw || raw === 'N' || raw === 'NORM' || raw === 'NORMAL' || raw === 'NR') return 'quiet';
@@ -929,14 +1140,25 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       parts.push(`<div class="card">
         <div class="row"><span>From</span><strong>${escapeHtml(chosen.analyser || 'Analyser')} · ${escapeHtml(String(chosen.receivedAt).replace('T', ' ').slice(0, 16))}</strong></div>
         ${chosen.patient ? `<div class="row"><span>Patient</span><strong>${escapeHtml(chosen.patient)}</strong></div>` : ''}
+        ${patientLine()}
         <ul class="results">${chosen.readings.map(r => `
           <li><b>${escapeHtml(r.analyte || r.code)}</b><em>${escapeHtml(r.value)}${r.unit ? ` ${escapeHtml(r.unit)}` : ''}${r.flag ? `<span class="flag ${flagTone(r.flag)}">${escapeHtml(r.flag)}</span>` : ''}</em></li>`).join('')}
         </ul>
       </div>`);
     }
 
+    parts.push(pendingBlock());
+
     elements.body.innerHTML = parts.join('\n');
     requestAnimationFrame(clampIntoView);
+    for (const box of elements.body.querySelectorAll('.need')) {
+      box.addEventListener('input', event => {
+        const name = event.target.getAttribute('data-need');
+        const value = event.target.value.trim();
+        if (value) state.manualInputs[name] = value;
+        else delete state.manualInputs[name];
+      });
+    }
     elements.body.querySelector('.pick')?.addEventListener('change', event => {
       state.chosenId = event.target.value;
       render();
@@ -1094,6 +1316,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     const response = await ask('verify', {
       adapterCode: state.adapter.adapterCode,
       detectedIdentifiers: state.scan.identifiers,
+      detectedDemographics: state.scan.demographics || {},
+      manualInputs: state.manualInputs,
       detectedFields: state.scan.fields,
       url: location.href,
       title: document.title,
@@ -1127,6 +1351,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     const response = await ask('populate', {
       adapterCode: state.adapter.adapterCode,
       detectedIdentifiers: state.scan.identifiers,
+      detectedDemographics: state.scan.demographics || {},
+      manualInputs: state.manualInputs,
       detectedFields: state.scan.fields,
       messageId: state.chosenId || undefined,
       confirmed: Boolean(confirmed),
@@ -1181,6 +1407,16 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
      * once, plainly, rather than listed as an error beside each box.
      */
     const unverified = (plan.unitUnverified || []).map(a => a.fieldLabel || a.analyte);
+    /*
+     * Parameters worked out rather than measured. Named in the notice so a
+     * calculated figure is never mistaken for one the analyser sent.
+     */
+    const worked = (plan.calculated || []).map(c => c.analyte);
+    for (const waiting of plan.pendingCalculations || []) {
+      const wants = [...(waiting.missingResults || []), ...(waiting.missingPatient || [])];
+      if (waiting.note) failures.push(`${waiting.analyte}: ${waiting.note}`);
+      else if (wants.length) failures.push(`${waiting.analyte}: needs ${wants.join(', ')}`);
+    }
     const targets = entries.filter(entry => entry.element);
     const occupied = targets.filter(entry => textOf(entry.element) !== '');
     const free = targets.filter(entry => textOf(entry.element) === '');
@@ -1210,7 +1446,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     const skipped = (occupied.length && !overwrite && policy === 'never') ? occupied.length : 0;
     await report(plan, filled, skipped + failures.length, overwritten, failures);
     state.notice = `${filled} field(s) filled${skipped ? `, ${skipped} left as they were` : ''}${failures.length ? `, ${failures.length} not filled` : ''}.`
-      + `${unverified.length ? ` ${unverified.length} field(s) state no unit on this form — check ${unverified.slice(0, 4).join(', ')}.` : ''}`
+      + `${worked.length ? ` ${worked.join(', ')} calculated, not measured.` : ''}`
+      + `${unverified.length ? ` ${unverified.length} field(s) state no unit on this form. Check ${unverified.slice(0, 4).join(', ')}.` : ''}`
       + ' Review and save as usual.';
     state.error = failures.length ? failures.join(' · ') : null;
     render();

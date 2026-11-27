@@ -8407,6 +8407,13 @@ button.mw-chip:disabled { cursor: default; opacity: 0.65; }
 .mw-bullets strong { color: var(--text); }
 
 .mw-sub { display: block; font-size: 10.5px; color: var(--faint); line-height: 1.5; margin-top: 2px; }
+/* A formula, shown as written. Wraps rather than scrolls, since reading the
+   whole equation at a glance is the point of showing it. */
+.mw-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px;
+  color: var(--ink); background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: 6px; padding: 2px 6px; display: inline-block; max-width: 44ch;
+  overflow-wrap: anywhere; line-height: 1.6; }
+.mw-right { text-align: right; white-space: nowrap; }
 .mw-sub.t-warn { color: var(--warning); }
 .mw-sub.t-crit { color: var(--danger); }
 .mw-sub.t-remedy { color: var(--info); }

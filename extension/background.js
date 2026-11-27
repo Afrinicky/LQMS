@@ -9,7 +9,8 @@
  * shown anyway.
  *
  * Two credentials, as SECHLIMS issues them. The DEVICE token says this browser
- * was enrolled by an administrator; the SESSION token says who is signed in.
+ * identifies the browser for the register; the SESSION token says who is
+ * signed in, and is what authorises anything.
  * Both are withdrawable from SECHLIMS, and a refusal says which one failed.
  */
 import { DEFAULT_HOST } from './config.js';
@@ -76,8 +77,14 @@ async function call(path, { method = 'GET', body, auth = true, retried = false }
 
   const headers = { 'Content-Type': 'application/json' };
   if (auth) {
-    if (!deviceToken) throw Object.assign(new Error('This browser is not enrolled. Enter a pairing code in the options.'), { code: 'device_missing' });
-    headers['x-sechlims-device'] = deviceToken;
+    /*
+     * The browser identifies itself where it has been given a token, and does
+     * not where it has not. A browser nobody has seen is recorded by SECHLIMS
+     * the first time it asks for anything, and the token comes back on that
+     * reply — so there is nothing to enrol and no code to type. The person's
+     * own sign-in is what authorises the request.
+     */
+    if (deviceToken) headers['x-sechlims-device'] = deviceToken;
     if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
   }
 
@@ -88,8 +95,13 @@ async function call(path, { method = 'GET', body, auth = true, retried = false }
     throw Object.assign(new Error(`SECHLIMS could not be reached at ${host}.`), { code: 'unreachable', cause: error });
   }
 
+  // A token issued because this browser had none is kept, so the register
+  // recognises it next time rather than recording it again.
+  const issued = response.headers.get('x-sechlims-device-issued');
+  if (issued) { try { await save({ deviceToken: issued }); } catch { /* next request issues another */ } }
+
   const payload = await response.json().catch(() => null);
-  if (response.status === 401 && payload?.code !== 'device_missing' && payload?.code !== 'device_unknown') {
+  if (response.status === 401) {
     /*
      * The person's session, not the browser's enrolment — but a refusal is not
      * taken at face value, because this credential is shared by every tab the
@@ -349,7 +361,8 @@ const handlers = {
     const origins = await grantedOrigins();
     return {
       host,
-      enrolled: Boolean(deviceToken),
+      // Kept for the options screen; nothing is gated on it any more.
+      recorded: Boolean(deviceToken),
       signedIn: Boolean(sessionToken),
       user,
       bubbleEnabled,
@@ -376,18 +389,6 @@ const handlers = {
     return { enabled: on };
   },
 
-  async enrol({ pairingCode }) {
-    const { host } = await settings();
-    if (!host) throw Object.assign(new Error('Set the SECHLIMS address first.'), { code: 'no_host' });
-    const response = await fetch(`${host}/api/result-filler/enrol`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pairingCode }),
-    }).catch(() => null);
-    const payload = response ? await response.json().catch(() => null) : null;
-    if (!response || !response.ok) throw new Error(payload?.error || `SECHLIMS could not be reached at ${host}.`);
-    await save({ deviceToken: payload.token, device: payload.device });
-    return payload;
-  },
 
   async signIn({ username, password }) {
     const { host } = await settings();
@@ -451,6 +452,21 @@ const handlers = {
     return call('/result-filler/captured', { method: 'POST', body: payload });
   },
 
+  /**
+   * Open the live transmission window.
+   *
+   * A separate tab on the host rather than anything drawn in the panel: the
+   * live view already exists, it is where the bench already looks when an
+   * analyser goes quiet, and reaching it from the form saves walking back to
+   * SECHLIMS to find it.
+   */
+  async openLive() {
+    const { host } = await settings();
+    if (!host) throw Object.assign(new Error('No SECHLIMS address is set.'), { code: 'no_host' });
+    await chrome.tabs.create({ url: `${host}/analyser-middleware?tab=${encodeURIComponent('Live Monitoring')}` });
+    return { ok: true };
+  },
+
   async openOptions() {
     await chrome.runtime.openOptionsPage();
     return { ok: true };
@@ -475,8 +491,7 @@ const handlers = {
       web ? address.split('?')[0] : 'The filler works on http and https pages only.', null);
 
     step('host', 'A SECHLIMS address is set', Boolean(host), host || 'Not set.', host ? null : 'settings');
-    step('device', 'This browser is enrolled', Boolean(deviceToken),
-      deviceToken ? 'Enrolled.' : 'No pairing code has been entered.', deviceToken ? null : 'enrol');
+
     step('signin', 'Somebody is signed in', Boolean(sessionToken),
       sessionToken ? 'Signed in.' : 'Sign in to read pending results.', sessionToken ? null : 'signin');
     step('enabled', 'The bubble is turned on', bubbleEnabled,

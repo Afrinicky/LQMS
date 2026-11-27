@@ -99,7 +99,11 @@ function createWindow() {
     },
   });
 
-  window.once('ready-to-show', () => window?.show());
+  /*
+   * Opened at login, TransLis stays in the tray. Started by a person, it
+   * shows itself. Either way the host behind it is already receiving.
+   */
+  window.once('ready-to-show', () => { if (!startedHidden()) window?.show(); });
   void window.loadURL(baseUrl);
 
   // Closing the window leaves the host running. An analyser does not wait for
@@ -144,6 +148,65 @@ function show() {
   window.focus();
 }
 
+/* ============================================================================
+   Starting with the computer
+   ----------------------------------------------------------------------------
+   TransLis receives from the analysers, so it has to be running when they
+   transmit — and nobody is going to remember to start it every morning. It
+   registers itself to open at login FOR THE SIGNED-IN USER, which needs no
+   administrator rights: on a hospital machine where the bench account cannot
+   install anything, a per-machine entry would simply fail to be written.
+   Started that way it opens straight to the tray, so switching the computer on
+   does not put a window in front of whoever is using it.
+
+   Registered once, the first time TransLis runs, and not again — so somebody
+   who turns it off in Settings does not find it turned back on tomorrow.
+
+   None of this touches SECHLIMS, which is started and stopped by hand on
+   purpose.
+   ========================================================================= */
+const AUTOSTART_DECIDED = 'translis.autostart.decided';
+
+function autoStartSupported(): boolean {
+  // Linux has no single answer and macOS is not a deployment target here.
+  return process.platform === 'win32' || process.platform === 'darwin';
+}
+
+export function autoStartEnabled(): boolean {
+  if (!autoStartSupported()) return false;
+  try { return app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin; }
+  catch { return false; }
+}
+
+export function setAutoStart(enabled: boolean): boolean {
+  if (!autoStartSupported()) return false;
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+      // Opens to the tray rather than putting a window in front of somebody
+      // who was switching the computer on to do something else.
+      args: ['--hidden'],
+    });
+    return autoStartEnabled();
+  } catch { return false; }
+}
+
+/** Register on the first run only, so a later choice to turn it off sticks. */
+function registerAutoStartOnce(): void {
+  if (!autoStartSupported()) return;
+  try {
+    const settingsFile = path.join(app.getPath('userData'), 'startup.json');
+    if (fs.existsSync(settingsFile)) return;
+    setAutoStart(true);
+    fs.writeFileSync(settingsFile, JSON.stringify({ [AUTOSTART_DECIDED]: true }, null, 2));
+  } catch { /* a convenience; never a reason not to start */ }
+}
+
+/** Was this launch the computer starting up, rather than somebody opening it? */
+function startedHidden(): boolean {
+  return process.argv.includes('--hidden');
+}
+
 function createTray() {
   // An empty image rather than none: a tray entry with no icon still carries
   // its menu, and a missing icon file must not stop the application starting.
@@ -155,6 +218,12 @@ function createTray() {
     { label: 'Open TransLis', click: show },
     { type: 'separator' },
     { label: `Host: ${baseUrl}`, enabled: false },
+    {
+      label: 'Start when this computer starts',
+      type: 'checkbox',
+      checked: autoStartEnabled(),
+      click: menuItem => { menuItem.checked = setAutoStart(menuItem.checked); },
+    },
     { type: 'separator' },
     {
       label: 'Quit — stops receiving',
@@ -189,6 +258,7 @@ if (!app.requestSingleInstanceLock()) {
       process.env.TRANSLIS_API_URL = `${baseUrl}/api`;
       createWindow();
       createTray();
+      registerAutoStartOnce();
     } catch (e) {
       dialog.showErrorBox('TransLis could not start',
         `${e instanceof Error ? e.message : String(e)}\n\nData folder: ${process.env.SECH_LIMS_DATA_DIR}`);

@@ -82,6 +82,9 @@ jobs:
           npx tsx scripts/humastar-folder-check.mjs
           npx tsx scripts/bt1500-export-check.mjs
           npx tsx scripts/result-identity-check.mjs
+          npx tsx scripts/result-harmonisation-check.mjs
+          npx tsx scripts/patient-context-check.mjs
+          npx tsx scripts/calculated-parameters-check.mjs
           npx tsx scripts/units-check.mjs
           npm run check:link-form
 
@@ -135,6 +138,7 @@ jobs:
           run_alone mware   4462 scripts/middleware-check.mjs
           run_alone pmap    4463 scripts/parameter-mappings-check.mjs
           run_alone rfill   4464 scripts/result-filler-check.mjs
+          run_alone faccess 4468 scripts/filler-access-check.mjs "npx tsx"
           run_alone lhims   4465 scripts/lhims-bridge-check.mjs
           run_alone iqcana  4466 scripts/iqc-analyser-check.mjs
 

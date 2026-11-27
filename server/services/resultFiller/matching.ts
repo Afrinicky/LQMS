@@ -174,6 +174,9 @@ export function planFromScan(transmission: Transmission, detected: DetectedField
       fieldUnit: target.unit,
       declaredUnit: reading.altUnit,
       declaredFactor: reading.altFactor,
+      // What the reading is, which is what makes a molar mass knowable. The
+      // mapping's own analyte wins, since an administrator set it.
+      analyte: mapping.analyte || reading.analyte || reading.code,
     });
     assignments.push({
       index: target.index,
@@ -212,6 +215,7 @@ export function planFromScan(transmission: Transmission, detected: DetectedField
       fieldUnit: field?.unit,
       declaredUnit: reading?.altUnit,
       declaredFactor: reading?.altFactor,
+      analyte: assignment.analyte || reading?.analyte || assignment.sourceCode,
     });
     assignments.push({
       ...assignment,
