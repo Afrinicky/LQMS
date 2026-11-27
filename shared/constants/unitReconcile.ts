@@ -153,8 +153,8 @@ export function reconcileUnit(options: {
     return {
       ...base, verdict: 'unstated',
       note: receivedUnit
-        ? `This field does not state a unit. The analyser sent ${receivedUnit}; confirm the form expects that before filling.`
-        : 'Neither this field nor the transmission states a unit. Confirm before filling.',
+        ? `This field does not state a unit. The analyser sent ${receivedUnit}; confirm the form expects that before populating.`
+        : 'Neither this field nor the transmission states a unit. Confirm before populating.',
     };
   }
 
@@ -225,7 +225,7 @@ export function reconcileUnit(options: {
         note: `The analyser states a factor of ${declared} from ${receivedUnit} to ${fieldUnit} for this `
           + `parameter, but ${String(options.analyte) || 'this analyte'} converts by ${round6(byAnalyte.factor)}. `
           + 'They disagree by more than rounding, so either the parameter is mapped to the wrong analyte or the '
-          + 'assay reports something else. Nothing has been filled into it.',
+          + 'assay reports something else. Nothing has been populated into it.',
       };
     }
   }
@@ -252,6 +252,6 @@ export function reconcileUnit(options: {
   return {
     ...base, verdict: 'mismatch',
     note: `This field expects ${fieldUnit} and the analyser sent ${receivedUnit}. `
-      + `${converted.note ?? 'They cannot be reconciled automatically.'} Nothing has been filled into it.`,
+      + `${converted.note ?? 'They cannot be reconciled automatically.'} Nothing has been populated into it.`,
   };
 }

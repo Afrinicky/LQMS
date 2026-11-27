@@ -1123,7 +1123,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     return `<div class="card">
       <div class="row"><span>Awaiting</span><strong>${escapeHtml(pending.map(p => p.analyte).join(', '))}</strong></div>
       ${rows}
-      <small class="hint">Supply these and press Re-check. Everything else fills without them.</small>
+      <small class="hint">Supply these and press Re-check. Everything else populates without them.</small>
     </div>`;
   }
 
@@ -1414,7 +1414,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         <button class="btn ghost" data-action="options">Settings</button>
       </div>`);
     }
-    buttons.push('<p class="note">Fills the form only. Review, save and authorise as usual.</p>');
+    buttons.push('<p class="note">Populates the form only. Review, save and authorise as usual.</p>');
 
     elements.footer.innerHTML = buttons.join('\n');
     wireFooter();
@@ -1580,7 +1580,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         fillUid: plan.fillUid, filled: 0, skipped: entries.length, abandoned: false,
         failures: unresolvedRequired.map(entry => `${entry.label}: ${entry.reason}`),
       });
-      state.error = `Stopped before filling anything: ${unresolvedRequired.map(e => e.label).join(', ')} could not be found on this form (${unresolvedRequired[0].reason}).`;
+      state.error = `Stopped before populating anything: ${unresolvedRequired.map(e => e.label).join(', ')} could not be found on this form (${unresolvedRequired[0].reason}).`;
       render();
       return;
     }
@@ -1637,14 +1637,14 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     if (occupied.length && !overwrite && policy === 'confirm') {
       state.held = occupied;
       state.heldPlan = { plan, filled, overwritten, failures };
-      state.notice = `${filled} field(s) filled.`;
+      state.notice = `${filled} field(s) populated.`;
       render();
       return;
     }
 
     const skipped = (occupied.length && !overwrite && policy === 'never') ? occupied.length : 0;
     await report(plan, filled, skipped + failures.length, overwritten, failures);
-    state.notice = `${filled} field(s) filled${skipped ? `, ${skipped} left as they were` : ''}${failures.length ? `, ${failures.length} not filled` : ''}.`
+    state.notice = `${filled} field(s) populated${skipped ? `, ${skipped} left as they were` : ''}${failures.length ? `, ${failures.length} not populated` : ''}.`
       + `${worked.length ? ` ${worked.join(', ')} calculated, not measured.` : ''}`
       + `${unverified.length ? ` ${unverified.length} field(s) state no unit on this form. Check ${unverified.slice(0, 4).join(', ')}.` : ''}`
       + ' Review and save as usual.';
@@ -1698,7 +1698,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
           : `#${CSS.escape(selector)}`;
         const found = Array.from(document.querySelectorAll(query)).filter(isFillable);
         if (found.length === 1) return { element: found[0], reason: null };
-        if (found.length > 1) return { element: null, reason: `${found.length} fields match that selector, so none was filled` };
+        if (found.length > 1) return { element: null, reason: `${found.length} fields match that selector, so none was populated` };
         return { element: null, reason: 'no field matches that selector' };
       }
       // Everything else is a name on the page, which the scanner already read.
@@ -1727,7 +1727,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       else context.failures.push(`${entry.label}: this field would not take the value`);
     }
     await report(context.plan, filled, context.failures.length, overwritten, context.failures);
-    state.notice = `${filled} field(s) filled, ${overwritten} overwritten. Review and save as usual.`;
+    state.notice = `${filled} field(s) populated, ${overwritten} overwritten. Review and save as usual.`;
     state.held = []; state.heldPlan = null;
     render();
   }
@@ -1808,7 +1808,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     } else {
       const identifier = primaryIdentifier();
       state.standBy = {
-        title: 'Nothing to fill on this page',
+        title: 'Nothing to populate on this page',
         tone: '',
         text: state.scan.fields.length
           ? `No form is configured for this address, though the page offers ${state.scan.fields.length} result field(s)`

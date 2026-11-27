@@ -1426,7 +1426,7 @@ function CalculatedParameters({ onError, onNotice, mayEdit, mayRemove }: {
     <>
       <Panel
         title="Calculated parameters"
-        subtitle="Parameters worked out from results and patient details rather than measured. Each fills its box alongside the measured results."
+        subtitle="Parameters worked out from results and patient details rather than measured. Each populates its box alongside the measured results."
         actions={mayEdit && <button className="btn" onClick={() => setEditing({ ...BLANK_FORMULA })}><Plus size={13} /> Add a formula</button>}
       >
         {!rows.length ? <Note>No formula is configured.</Note> : (
