@@ -465,9 +465,20 @@ export function uncontrolledExaminations(db: DB): Array<{
   testId: number; testName: string; sectionId: number; sectionName: string | null;
 }> {
   const out: Array<{ testId: number; testName: string; sectionId: number; sectionName: string | null }> = [];
+  /*
+   * Only units where tests are actually run.
+   *
+   * A unit that performs no tests — a reception or phlebotomy room — keeps
+   * no test menu, so in practice it has nothing here; but a unit that USED
+   * to run tests and was later marked as performing none still has its old
+   * menu on file, kept deliberately so nothing is lost. Counting that menu
+   * would report the unit as uncontrolled for ever over examinations it no
+   * longer performs.
+   */
   const sections = db.prepare(`SELECT DISTINCT t.section_id AS id, s.name
       FROM lab_test_catalog t LEFT JOIN sections s ON s.id = t.section_id
-      WHERE t.section_id IS NOT NULL AND COALESCE(t.status, 'active') = 'active'`).all() as any[];
+      WHERE t.section_id IS NOT NULL AND COALESCE(t.status, 'active') = 'active'
+        AND COALESCE(s.performs_tests, 1) = 1`).all() as any[];
   const today = new Date().toISOString().slice(0, 10);
   for (const section of sections) {
     const answer = programmeFor(db, { sectionId: Number(section.id), from: today, to: today });

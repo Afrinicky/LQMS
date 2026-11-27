@@ -3,6 +3,7 @@ import { DEFAULT_POSITIONS, MODULES, PERMISSION_ACTIONS, isCorePositionTitle } f
 import { PRIMARY_ROLE_NAMES } from '../../shared/constants/roles.js';
 import { FEATURES, LEVEL_ACTIONS, featuresOfModule, type AccessLevel } from '../../shared/constants/features.js';
 import { getDb, linkAdministrativeUnitHeads } from './database.js';
+import { backfillSupervisingPosts } from '../services/unitPosts.js';
 import { config } from '../config/index.js';
 
 export function seedDefaults() {
@@ -90,10 +91,20 @@ export function seedDefaults() {
     for (const section of ['Blood Bank', 'Microbiology', 'Biochemistry', 'Haematology']) {
       db.prepare('INSERT OR IGNORE INTO sections (department_id, name) VALUES (?, ?)').run(labDept.id, section);
     }
+    // A clinical unit performs tests and is rostered on the monthly
+    // reassignment memo; the seed's INSERT above leaves both at the column
+    // default, which is right for an office and wrong for a bench.
+    try {
+      db.prepare("UPDATE sections SET in_reassignment = 1 WHERE IFNULL(unit_kind, 'clinical') = 'clinical' AND in_reassignment = 0").run();
+      db.prepare("UPDATE sections SET performs_tests = 0 WHERE unit_kind = 'administrative' AND performs_tests = 1").run();
+    } catch { /* an older database without the columns has nothing to settle */ }
     // The administrative units are created by the migration, which runs before
     // any position exists on a brand-new database. Now that the default posts
     // are in, tie each office to the one that heads it.
     linkAdministrativeUnitHeads(db);
+    // Every other unit gets a supervising post too, so a newly seeded
+    // laboratory can appoint a supervisor to any of its units on day one.
+    try { backfillSupervisingPosts(db); } catch { /* nameable by hand on the Appointments tab */ }
     db.prepare('INSERT OR IGNORE INTO locations (name, description) VALUES (?, ?)').run('Main Laboratory', 'Default local site location.');
     db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('setupComplete', 'false')").run();
     db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('hostMode', 'true')").run();

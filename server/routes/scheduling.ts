@@ -107,7 +107,12 @@ body{font-family:Arial,Helvetica,sans-serif;color:#111;padding:10px 14px;margin:
 /* Grid fills the sheet: tall rows + readable type, all as selectable text. */
 table.grid{border-collapse:collapse;width:100%;table-layout:fixed}
 table.grid th,table.grid td{border:1px solid #444;text-align:center;font-size:12px;padding:2px 1px;overflow:hidden;white-space:nowrap;height:30px}
-table.grid td.name,table.grid th.name{text-align:left;font-weight:bold;font-family:'Courier New',monospace;font-size:11px;padding:2px 5px;width:120px;white-space:nowrap}
+/* The name column is sized from the longest name on the roster (see colW
+   below) and never clips: a roster that prints "BENEDICT ODEI-BAW" instead of
+   the person's name is not a record of who was on duty. Overflow is visible
+   and the text may fall to a second line on the few names that are longer
+   than the measured column, which keeps every character on the page. */
+table.grid td.name,table.grid th.name{text-align:left;font-weight:bold;font-family:'Courier New',monospace;font-size:11px;padding:2px 5px;white-space:normal;overflow:visible;overflow-wrap:break-word;line-height:1.15}
 table.grid .hdr{background:#c85a2a;color:#fff;font-weight:bold}
 table.grid .hdr-wknd{background:#a8471f;color:#fff;font-weight:bold}
 table.grid .monthcell{background:#fff;color:#c85a2a;font-weight:bold;font-style:italic;font-size:12px;text-align:left;padding-left:6px}
@@ -130,6 +135,26 @@ ${headHtml}
 ${bodyHtml}
 <div class="footer">SECH_LIMS by Nickland · Generated ${new Date().toISOString().slice(0, 19).replace('T', ' ')} · Prepared for posting in the laboratory.</div>
 </body></html>`;
+}
+
+/**
+ * How wide the NAMES column has to be for every name to print in full.
+ *
+ * The column was a flat 120px with `overflow:hidden`, so a roster posted on
+ * the laboratory wall read "BENEDICT ODEI-BAW", "BRIGHT ATTAH-MENS" and
+ * "STEPHEN APPIAH-KA" — the people on duty, identifiable only by guesswork.
+ * It is measured from the longest name instead, in the monospaced face the
+ * column actually prints in, and bounded so the day columns stay legible on
+ * one A4 landscape sheet: never narrower than the old column, never wide
+ * enough to squeeze a month of days off the page.
+ */
+const NAME_COL_MIN = 120;
+const NAME_COL_MAX = 250;
+function nameColumnWidth(names: Array<string | null | undefined>): number {
+  // 'Courier New' at 11px advances 0.6em per character; 12px of horizontal
+  // padding and the two borders are added on top.
+  const longest = names.reduce((n, name) => Math.max(n, String(name ?? '').length), 0);
+  return Math.min(NAME_COL_MAX, Math.max(NAME_COL_MIN, Math.ceil(longest * 6.7) + 14));
 }
 
 function mastheadHtml(h: ReturnType<typeof labHeader>, orgLines: string, docTitle: string): string {
@@ -420,7 +445,8 @@ export function schedulingRoutes() {
       bodyRows += `<tr><td class="name">${escHtml(name)}</td>${tds}</tr>`;
     }
 
-    const colW = `<colgroup><col style="width:120px"/>${dayNums.map(() => '<col/>').join('')}</colgroup>`;
+    const nameW = nameColumnWidth(roster.rows.map((r: any) => (r.staff_id ? r.staff_name : r.label)));
+    const colW = `<colgroup><col style="width:${nameW}px"/>${dayNums.map(() => '<col/>').join('')}</colgroup>`;
     const table = `<table class="grid">${colW}<thead>${head1}${head2}</thead><tbody>${bodyRows}</tbody></table>`;
 
     // legend from enabled codes actually in the catalogue
@@ -919,7 +945,8 @@ export function schedulingRoutes() {
       }
       bodyRows += `<tr><td class="name">${escHtml(name)}</td>${tds}</tr>`;
     }
-    const colW = `<colgroup><col style="width:120px"/>${dayNums.map(() => '<col/>').join('')}</colgroup>`;
+    const nameW = nameColumnWidth(bs.rows.map((r: any) => (r.staff_id ? r.staff_name : r.label)));
+    const colW = `<colgroup><col style="width:${nameW}px"/>${dayNums.map(() => '<col/>').join('')}</colgroup>`;
     const table = `<table class="grid">${colW}<thead><tr>${head1}</tr><tr>${head2}</tr></thead><tbody>${bodyRows}</tbody></table>`;
     const legend = bs.benches.length ? `<div class="legend">${bs.benches.map((b: any) => `<span><b>${escHtml(b.code || b.name)}</b>: ${escHtml(b.name)}</span>`).join('')}</div>` : '';
     const orgLines = escHtml(h.org) + (h.facility ? `<br/>${escHtml(h.facility)}` : '');

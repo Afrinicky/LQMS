@@ -1,4 +1,7 @@
-import { FormEvent, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  FormEvent, useEffect, useMemo, useRef, useState,
+  type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import { Link } from 'react-router-dom';
 import { api, API_BASE, getToken, errorText } from '../services/api';
 import type { Staff, Section, UnitSupervisor, UnitSupervisors } from '../../shared/types/api';
@@ -28,6 +31,22 @@ function monthDays(month: string) {
   const days = new Date(year, mi + 1, 0).getDate();
   return { year, mi, days, label: `${MONTHS[mi]}, ${year}`, weekday: (d: number) => WEEKDAY[new Date(year, mi, d).getDay()], isWeekend: (d: number) => { const w = new Date(year, mi, d).getDay(); return w === 0 || w === 6; } };
 }
+
+/**
+ * A rectangular block of the roster grid: rows by index, columns by day.
+ *
+ * Both ends are inclusive, because a selection of one cell is a real
+ * selection and an exclusive end would have to encode it as a width of one.
+ */
+type GridRange = { r1: number; c1: number; r2: number; c2: number };
+type GridCell = { r: number; c: number };
+const rangeBetween = (a: GridCell, b: GridCell): GridRange => ({
+  r1: Math.min(a.r, b.r), r2: Math.max(a.r, b.r), c1: Math.min(a.c, b.c), c2: Math.max(a.c, b.c),
+});
+const withinRange = (range: GridRange | null, r: number, c: number) =>
+  !!range && r >= range.r1 && r <= range.r2 && c >= range.c1 && c <= range.c2;
+const rangeSize = (range: GridRange | null) =>
+  range ? (range.r2 - range.r1 + 1) * (range.c2 - range.c1 + 1) : 0;
 
 function thisMonthValue() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
 function nextMonthValue() { const d = new Date(); d.setMonth(d.getMonth() + 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
@@ -62,6 +81,23 @@ export function DutyRosterBoard({ staff, canEdit }: { staff: Staff[]; canEdit: b
   const dirty = useRef<Set<string>>(new Set());
   const [addStaffId, setAddStaffId] = useState('');
   const [addLabel, setAddLabel] = useState('');
+  // The spreadsheet selection: the block that is selected, the cell the
+  // keyboard is on, the corner a drag or a shift-click extends from, and
+  // which kind of drag is in progress.
+  const [selection, setSelection] = useState<GridRange | null>(null);
+  const [active, setActive] = useState<GridCell | null>(null);
+  const anchor = useRef<GridCell | null>(null);
+  const dragging = useRef<null | 'cell' | 'row' | 'column'>(null);
+  const typed = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const gridRef = useRef<HTMLDivElement | null>(null);
+
+  // A drag that ends anywhere on the page ends the drag: releasing the button
+  // outside the table must not leave the grid still selecting.
+  useEffect(() => {
+    const stop = () => { dragging.current = null; };
+    window.addEventListener('mouseup', stop);
+    return () => window.removeEventListener('mouseup', stop);
+  }, []);
 
   function loadList() { api<typeof rosters>('/scheduling/duty-rosters').then(setRosters).catch(e => setError(errorText(e))); }
   useEffect(() => { loadList(); }, []);
@@ -74,6 +110,7 @@ export function DutyRosterBoard({ staff, canEdit }: { staff: Staff[]; canEdit: b
       const m = new Map<string, string>();
       for (const c of r.cells) if (c.shift_code) m.set(`${c.row_id}:${c.day}`, c.shift_code);
       setCellMap(m); dirty.current = new Set();
+      setSelection(null); setActive(null); anchor.current = null;
     } catch (e) { setError(errorText(e)); }
   }
 
@@ -98,22 +135,201 @@ export function DutyRosterBoard({ staff, canEdit }: { staff: Staff[]; canEdit: b
   const shiftByCode = useMemo(() => new Map((roster?.shiftTypes || []).map(s => [s.code, s])), [roster]);
   const md = roster ? monthDays(roster.month) : null;
 
-  function setCell(rowId: number, day: number, code: string) {
-    const key = `${rowId}:${day}`;
-    setCellMap(prev => { const n = new Map(prev); if (code) n.set(key, code); else n.delete(key); return n; });
-    dirty.current.add(key);
+  /*
+   * How wide the NAMES column has to be.
+   *
+   * It was a flat 168px with the text clipped, so the grid read "BENEDICT
+   * ODEI-BAW" and "STEPHEN APPIAH-KA" — the people on duty, identifiable
+   * only by guesswork, and the printed sheet carried the same truncation.
+   * It is measured from the longest name instead, and bounded so a single
+   * long name cannot push a month of days off the screen; a name longer
+   * than the bound wraps rather than being cut.
+   */
+  const nameColumnWidth = useMemo(() => {
+    const longest = (roster?.rows ?? []).reduce(
+      (widest, row) => Math.max(widest, String(row.staff_id ? row.staff_name ?? '' : row.label ?? '').length), 0);
+    return Math.min(260, Math.max(168, Math.ceil(longest * 7.2) + 18));
+  }, [roster]);
+
+  /*
+   * Writing cells: one state change for the whole selection.
+   *
+   * Filling a row used to call the single-cell writer thirty-one times, which
+   * is thirty-one renders of the grid. A selection can be the whole month for
+   * every member of staff, so every write — a keystroke, a paste, a fill —
+   * goes in as one batch.
+   */
+  function writeCells(entries: Array<{ rowId: number; day: number; code: string }>) {
+    if (!canEdit || entries.length === 0) return;
+    for (const entry of entries) dirty.current.add(`${entry.rowId}:${entry.day}`);
+    setCellMap(prev => {
+      const next = new Map(prev);
+      for (const entry of entries) {
+        const key = `${entry.rowId}:${entry.day}`;
+        if (entry.code) next.set(key, entry.code); else next.delete(key);
+      }
+      return next;
+    });
   }
-  function paintCell(rowId: number, day: number) {
-    if (!canEdit) return;
-    setCell(rowId, day, erase ? '' : paint);
-  }
+  function setCell(rowId: number, day: number, code: string) { writeCells([{ rowId, day, code }]); }
   function fillRow(rowId: number) {
-    if (!canEdit || !md) return;
-    for (let d = 1; d <= md.days; d++) setCell(rowId, d, erase ? '' : paint);
+    if (!md) return;
+    writeCells(Array.from({ length: md.days }, (_, i) => ({ rowId, day: i + 1, code: erase ? '' : paint })));
   }
-  function fillWeekends(rowId: number, code: string) {
-    if (!canEdit || !md) return;
-    for (let d = 1; d <= md.days; d++) if (md.isWeekend(d)) setCell(rowId, d, code);
+
+  /* ====================================================================
+     The grid's selection — the spreadsheet behaviour this board needed
+     --------------------------------------------------------------------
+     A month of duty for twenty people is 620 cells, and the only way to
+     set them was one click per cell. The grid now selects the way a
+     spreadsheet does: click and drag a block, click a name for the whole
+     row, click a day for the whole column, shift-click to extend, the
+     arrow keys to move and shift with them to extend. A shift code is then
+     typed, or chosen from the toolbar, and applies to everything selected;
+     Delete clears it; Ctrl/Cmd+C and Ctrl/Cmd+V copy and paste a block as
+     tab-separated text, so a pattern can be taken from one week to the
+     next or built up in a spreadsheet and brought in whole.
+
+     Rows are addressed by their index in `roster.rows` and columns by the
+     day of the month, which is what the cells themselves are keyed on.
+     ==================================================================== */
+  const rowCount = roster?.rows.length ?? 0;
+  const dayCount = md?.days ?? 0;
+
+  function selectCell(r: number, c: number, extend: boolean) {
+    const row = Math.max(0, Math.min(rowCount - 1, r));
+    const col = Math.max(1, Math.min(dayCount, c));
+    if (extend && anchor.current) setSelection(rangeBetween(anchor.current, { r: row, c: col }));
+    else { anchor.current = { r: row, c: col }; setSelection({ r1: row, r2: row, c1: col, c2: col }); }
+    setActive({ r: row, c: col });
+  }
+  function selectRowBand(r: number, extend: boolean) {
+    const row = Math.max(0, Math.min(rowCount - 1, r));
+    const from = extend && anchor.current ? anchor.current.r : row;
+    if (!extend || !anchor.current) anchor.current = { r: row, c: 1 };
+    setSelection({ r1: Math.min(from, row), r2: Math.max(from, row), c1: 1, c2: Math.max(1, dayCount) });
+    setActive({ r: row, c: 1 });
+  }
+  function selectColumnBand(c: number, extend: boolean) {
+    const col = Math.max(1, Math.min(dayCount, c));
+    const from = extend && anchor.current ? anchor.current.c : col;
+    if (!extend || !anchor.current) anchor.current = { r: 0, c: col };
+    setSelection({ r1: 0, r2: Math.max(0, rowCount - 1), c1: Math.min(from, col), c2: Math.max(from, col) });
+    setActive({ r: 0, c: col });
+  }
+  function selectEverything() {
+    if (!rowCount || !dayCount) return;
+    anchor.current = { r: 0, c: 1 };
+    setSelection({ r1: 0, r2: rowCount - 1, c1: 1, c2: dayCount });
+    setActive({ r: 0, c: 1 });
+  }
+
+  /** Apply a shift code — or clear, with an empty code — to the whole selection. */
+  function applyToSelection(code: string) {
+    if (!canEdit || !selection || !roster) return;
+    const entries: Array<{ rowId: number; day: number; code: string }> = [];
+    for (let r = selection.r1; r <= selection.r2; r++) {
+      const row = roster.rows[r];
+      if (!row) continue;
+      for (let c = selection.c1; c <= selection.c2; c++) entries.push({ rowId: row.id, day: c, code });
+    }
+    writeCells(entries);
+  }
+
+  /**
+   * Typing a code.
+   *
+   * Codes are not all one letter — AL, SL, LWP — so the keystrokes are
+   * gathered for a moment and matched as a prefix: "A" then "L" fills the
+   * selection with annual leave, and a pause starts the next code afresh.
+   */
+  function typeShiftCode(character: string): boolean {
+    const codes = enabledShifts.map(s => s.code.toUpperCase());
+    if (codes.length === 0) return false;
+    const now = Date.now();
+    const carried = now - typed.current.at > 900 ? '' : typed.current.text;
+    let attempt = (carried + character).toUpperCase();
+    let candidates = codes.filter(c => c.startsWith(attempt));
+    if (candidates.length === 0) {
+      attempt = character.toUpperCase();
+      candidates = codes.filter(c => c.startsWith(attempt));
+    }
+    if (candidates.length === 0) { typed.current = { text: '', at: now }; return false; }
+    typed.current = { text: attempt, at: now };
+    const exact = candidates.find(c => c === attempt) ?? (candidates.length === 1 ? candidates[0] : null);
+    if (exact) {
+      const shift = enabledShifts.find(s => s.code.toUpperCase() === exact);
+      if (shift) { applyToSelection(shift.code); setPaint(shift.code); setErase(false); }
+    }
+    return true;
+  }
+
+  function moveActive(dr: number, dc: number, extend: boolean) {
+    const base = active ?? { r: 0, c: 1 };
+    selectCell(base.r + dr, base.c + dc, extend);
+  }
+
+  function onGridKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!roster || !md) return;
+    const meta = e.ctrlKey || e.metaKey;
+    if (meta && e.key.toLowerCase() === 'a') { selectEverything(); e.preventDefault(); return; }
+    if (meta) return;                                  // leave copy, paste and the browser's own keys alone
+    switch (e.key) {
+      case 'ArrowUp': moveActive(-1, 0, e.shiftKey); e.preventDefault(); return;
+      case 'ArrowDown': moveActive(1, 0, e.shiftKey); e.preventDefault(); return;
+      case 'ArrowLeft': moveActive(0, -1, e.shiftKey); e.preventDefault(); return;
+      case 'ArrowRight': moveActive(0, 1, e.shiftKey); e.preventDefault(); return;
+      case 'Home': selectCell(active?.r ?? 0, 1, e.shiftKey); e.preventDefault(); return;
+      case 'End': selectCell(active?.r ?? 0, dayCount, e.shiftKey); e.preventDefault(); return;
+      case 'Enter': moveActive(e.shiftKey ? -1 : 1, 0, false); e.preventDefault(); return;
+      case 'Tab': moveActive(0, e.shiftKey ? -1 : 1, false); e.preventDefault(); return;
+      case 'Delete': case 'Backspace': applyToSelection(''); e.preventDefault(); return;
+      case 'Escape': setSelection(null); setActive(null); return;
+      default: break;
+    }
+    if (e.key.length === 1 && e.key !== ' ' && typeShiftCode(e.key)) e.preventDefault();
+    else if (e.key === ' ') { applyToSelection(erase ? '' : paint); e.preventDefault(); }
+  }
+
+  /** The selection as tab-separated text, so it pastes into a spreadsheet. */
+  function selectionAsText(): string {
+    if (!selection || !roster) return '';
+    const lines: string[] = [];
+    for (let r = selection.r1; r <= selection.r2; r++) {
+      const row = roster.rows[r];
+      if (!row) continue;
+      const cols: string[] = [];
+      for (let c = selection.c1; c <= selection.c2; c++) cols.push(cellMap.get(`${row.id}:${c}`) || '');
+      lines.push(cols.join('\t'));
+    }
+    return lines.join('\n');
+  }
+  function onGridCopy(e: ReactClipboardEvent<HTMLDivElement>) {
+    if (!selection) return;
+    e.clipboardData.setData('text/plain', selectionAsText());
+    e.preventDefault();
+  }
+  function onGridPaste(e: ReactClipboardEvent<HTMLDivElement>) {
+    if (!canEdit || !selection || !roster || !md) return;
+    const text = e.clipboardData.getData('text/plain');
+    if (!text) return;
+    e.preventDefault();
+    const block = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').map(line => line.split('\t'));
+    const entries: Array<{ rowId: number; day: number; code: string }> = [];
+    for (let i = 0; i < block.length; i++) {
+      const row = roster.rows[selection.r1 + i];
+      if (!row) break;
+      for (let j = 0; j < block[i].length; j++) {
+        const day = selection.c1 + j;
+        if (day > md.days) break;
+        // Only a code this roster knows is written; anything else clears the
+        // cell rather than painting a shift the legend cannot explain.
+        const raw = block[i][j].trim().toUpperCase();
+        const known = raw ? roster.shiftTypes.find(st => st.code.toUpperCase() === raw) : null;
+        entries.push({ rowId: row.id, day, code: known ? known.code : '' });
+      }
+    }
+    writeCells(entries);
   }
 
   async function save() {
@@ -178,16 +394,43 @@ export function DutyRosterBoard({ staff, canEdit }: { staff: Staff[]; canEdit: b
         </div>
       </div>
 
-      {canEdit && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', margin: '4px 0 12px' }}>
-        <span className="muted" style={{ fontSize: 12 }}>Paint:</span>
-        {enabledShifts.map(s => <button key={s.code} type="button" onClick={() => { setPaint(s.code); setErase(false); }} title={s.label}
-          style={{ padding: '4px 10px', border: paint === s.code && !erase ? '2px solid #111' : '1px solid var(--border-strong)', borderRadius: 5, background: s.bg_color, color: s.text_color, fontWeight: 700, cursor: 'pointer' }}>{s.code}</button>)}
-        <button type="button" onClick={() => setErase(true)} style={{ padding: '4px 10px', border: erase ? '2px solid #111' : '1px solid var(--border-strong)', borderRadius: 5, background: '#fff', color: '#111', fontWeight: 700, cursor: 'pointer' }}>Erase</button>
-        <span className="muted" style={{ fontSize: 12, marginLeft: 8 }}>Click a cell to apply · click the ✎ on a row to fill the whole row.</span>
+      {canEdit && <div className="rg-toolbar">
+        <span className="rg-toolbar-label">Shift</span>
+        {enabledShifts.map(s => <button key={s.code} type="button"
+          className={`rg-code${paint === s.code && !erase ? ' is-on' : ''}`}
+          onClick={() => { setPaint(s.code); setErase(false); applyToSelection(s.code); }}
+          title={`${s.label} — applies to the selected cells (keyboard: ${s.code})`}
+          style={{ background: s.bg_color, color: s.text_color }}>{s.code}</button>)}
+        <button type="button" className={`rg-code rg-erase${erase ? ' is-on' : ''}`}
+          onClick={() => { setErase(true); applyToSelection(''); }}
+          title="Clear the selected cells (keyboard: Delete)">Clear</button>
+        <span className="rg-selection-count">
+          {rangeSize(selection) > 0
+            ? `${rangeSize(selection)} cell${rangeSize(selection) === 1 ? '' : 's'} selected`
+            : 'No cells selected'}
+        </span>
       </div>}
+      {canEdit && <p className="rg-help">
+        Click and drag to select a block; click a name to select the whole row and a date to select the whole column;
+        hold Shift to extend the selection and use the arrow keys to move it. Type a shift code, or choose one above,
+        to fill the selection; press Delete to clear it. Ctrl/Cmd&nbsp;+&nbsp;C and Ctrl/Cmd&nbsp;+&nbsp;V copy and
+        paste a block, and Ctrl/Cmd&nbsp;+&nbsp;A selects the whole roster.
+      </p>}
 
+      {/* The grid is one focusable surface: the keyboard, the clipboard and
+          the drag selection all belong to it rather than to any one cell. */}
+      <div
+        className="rg-surface"
+        ref={gridRef}
+        tabIndex={0}
+        role="grid"
+        aria-label={`${roster.title}, ${md.label}`}
+        onKeyDown={onGridKeyDown}
+        onCopy={onGridCopy}
+        onPaste={onGridPaste}
+      >
       <table className="roster-grid" style={{ borderCollapse: 'collapse', fontSize: 11, tableLayout: 'fixed', width: 'max-content' }}>
-        <colgroup><col style={{ width: 168 }} />{Array.from({ length: md.days }).map((_, i) => <col key={i} style={{ width: 26 }} />)}{canEdit ? <col style={{ width: 30 }} /> : null}</colgroup>
+        <colgroup><col style={{ width: nameColumnWidth }} />{Array.from({ length: md.days }).map((_, i) => <col key={i} style={{ width: 26 }} />)}{canEdit ? <col style={{ width: 30 }} /> : null}</colgroup>
         <thead>
           <tr>
             <th style={{ ...gridHead, textAlign: 'left', color: '#c85a2a', background: '#fff', fontStyle: 'italic' }}>{md.label}</th>
@@ -195,29 +438,68 @@ export function DutyRosterBoard({ staff, canEdit }: { staff: Staff[]; canEdit: b
             {canEdit && <th style={gridHead}></th>}
           </tr>
           <tr>
-            <th style={{ ...gridHead, textAlign: 'left' }}>NAMES</th>
-            {Array.from({ length: md.days }).map((_, i) => { const d = i + 1; return <th key={d} style={{ ...gridHead, background: md.isWeekend(d) ? '#a8471f' : '#c85a2a' }}>{d}</th>; })}
+            {/* The corner selects the whole roster, as the corner of a
+                spreadsheet does. */}
+            <th
+              className={`rg-corner${canEdit ? ' is-pickable' : ''}`}
+              style={{ ...gridHead, textAlign: 'left' }}
+              onMouseDown={canEdit ? () => { selectEverything(); gridRef.current?.focus(); } : undefined}
+              title={canEdit ? 'Select the whole roster' : undefined}
+            >NAMES</th>
+            {Array.from({ length: md.days }).map((_, i) => {
+              const d = i + 1;
+              const on = !!selection && d >= selection.c1 && d <= selection.c2;
+              return <th
+                key={d}
+                className={`rg-colhead${canEdit ? ' is-pickable' : ''}${on ? ' is-on' : ''}`}
+                style={{ ...gridHead, background: md.isWeekend(d) ? '#a8471f' : '#c85a2a' }}
+                title={canEdit ? `Select every shift on day ${d}` : undefined}
+                onMouseDown={canEdit ? e => { dragging.current = 'column'; selectColumnBand(d, e.shiftKey); gridRef.current?.focus(); e.preventDefault(); } : undefined}
+                onMouseEnter={canEdit ? () => { if (dragging.current === 'column') selectColumnBand(d, true); } : undefined}
+              >{d}</th>;
+            })}
             {canEdit && <th style={gridHead}></th>}
           </tr>
         </thead>
         <tbody>
-          {roster.rows.map(row => <tr key={row.id}>
-            <td style={{ ...gridCell, textAlign: 'left', fontFamily: 'monospace', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', background: '#fff', color: '#111' }} title={row.staff_id ? (row.staff_name || '') : (row.label || '')}>
-              {row.staff_id ? row.staff_name : (row.label || '—')}
+          {roster.rows.map((row, rowIndex) => {
+            const rowOn = !!selection && rowIndex >= selection.r1 && rowIndex <= selection.r2;
+            const label = row.staff_id ? (row.staff_name || '') : (row.label || '');
+            return <tr key={row.id}>
+            {/* The name is the row header: clicking it selects the row. */}
+            <td
+              className={`rg-rowhead${canEdit ? ' is-pickable' : ''}${rowOn ? ' is-on' : ''}`}
+              style={{ ...gridCell, textAlign: 'left', fontFamily: 'monospace', fontWeight: 700, backgroundColor: '#fff', color: '#111' }}
+              title={canEdit ? `${label} — select this whole row` : label}
+              onMouseDown={canEdit ? e => { dragging.current = 'row'; selectRowBand(rowIndex, e.shiftKey); gridRef.current?.focus(); e.preventDefault(); } : undefined}
+              onMouseEnter={canEdit ? () => { if (dragging.current === 'row') selectRowBand(rowIndex, true); } : undefined}
+            >
+              {label || '—'}
             </td>
             {Array.from({ length: md.days }).map((_, i) => {
               const d = i + 1; const code = cellMap.get(`${row.id}:${d}`) || '';
               const st = code ? shiftByCode.get(code) : null;
-              return <td key={d} onClick={() => paintCell(row.id, d)}
-                style={{ ...gridCell, cursor: canEdit ? 'pointer' : 'default', background: st ? st.bg_color : (md.isWeekend(d) ? '#f3d9cc' : '#fff'), color: st ? st.text_color : '#111', fontWeight: 700 }}>{code}</td>;
+              const selected = withinRange(selection, rowIndex, d);
+              const isActive = active?.r === rowIndex && active?.c === d;
+              return <td
+                key={d}
+                className={`rg-cell${selected ? ' is-selected' : ''}${isActive ? ' is-active' : ''}`}
+                onMouseDown={canEdit ? e => { dragging.current = 'cell'; selectCell(rowIndex, d, e.shiftKey); gridRef.current?.focus(); e.preventDefault(); } : undefined}
+                onMouseEnter={canEdit ? () => { if (dragging.current === 'cell' && anchor.current) { setSelection(rangeBetween(anchor.current, { r: rowIndex, c: d })); setActive({ r: rowIndex, c: d }); } } : undefined}
+                /* backgroundColor, not the `background` shorthand: the
+                   shorthand resets background-image, and the selection tint
+                   is painted as one so it shows over a coloured shift. */
+                style={{ ...gridCell, cursor: canEdit ? 'cell' : 'default', backgroundColor: st ? st.bg_color : (md.isWeekend(d) ? '#f3d9cc' : '#fff'), color: st ? st.text_color : '#111', fontWeight: 700 }}>{code}</td>;
             })}
             {canEdit && <td style={{ ...gridCell, whiteSpace: 'nowrap' }}>
-              <button type="button" title="Fill whole row with the painted shift" onClick={() => fillRow(row.id)} style={{ border: 'none', background: 'none', cursor: 'pointer' }}>✎</button>
+              <button type="button" title={`Fill the whole row with ${erase ? 'nothing' : paint}`} onClick={() => fillRow(row.id)} style={{ border: 'none', background: 'none', cursor: 'pointer' }}>✎</button>
               <button type="button" title="Remove row" onClick={() => deleteRow(row.id)} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#b00' }}>×</button>
             </td>}
-          </tr>)}
+          </tr>;
+          })}
         </tbody>
       </table>
+      </div>
 
       <div style={{ marginTop: 10, fontSize: 12, fontFamily: 'monospace' }}>
         {enabledShifts.map(s => <span key={s.code} style={{ marginRight: 24 }}><b>{s.code}</b>: {s.label.toUpperCase()}</span>)}
@@ -269,9 +551,24 @@ export function ReassignmentBoard({ staff, sections, canEdit, onNavigate }: { st
   const [copyFrom, setCopyFrom] = useState('');
   const [editingRow, setEditingRow] = useState<ReRow | null>(null);
   const [heads, setHeads] = useState<Record<number, UnitSupervisor>>({});
+  /*
+   * The units this memo may name.
+   *
+   * Every clinical unit, plus the offices a laboratory has said to roster
+   * beside them — the Stores is sometimes on the memo, the Quality Office
+   * almost never is. The page's shared `sections` list is clinical-only and
+   * is right for the bench schedules, which is why this board asks for its
+   * own: a pseudo unit that belongs on the memo could not be chosen at all.
+   * It is opted in per unit on Settings → Section / Unit Configuration.
+   */
+  const [rosteredUnits, setRosteredUnits] = useState<Section[] | null>(null);
+  const unitChoices = rosteredUnits ?? sections;
 
   function loadList() { api<typeof list>('/scheduling/reassignments').then(setList).catch(e => setError(errorText(e))); }
   useEffect(() => { loadList(); }, []);
+  useEffect(() => {
+    api<Section[]>('/sections?kind=rostered').then(setRosteredUnits).catch(() => setRosteredUnits(null));
+  }, []);
   useEffect(() => { api<UnitSupervisors>('/scheduling/unit-supervisors').then(r => setHeads(Object.fromEntries(r.units.map(u => [u.section_id, u])))).catch(() => setHeads({})); }, []);
   async function open(id: number) { setError(null); setMsg(null); setEditingRow(null); try { setSched(await api<Reassign>(`/scheduling/reassignments/${id}`)); } catch (e) { setError(errorText(e)); } }
   async function create(e: FormEvent) {
@@ -355,7 +652,7 @@ export function ReassignmentBoard({ staff, sections, canEdit, onNavigate }: { st
         {sched.rows.length === 0 && <tr><td colSpan={canEdit ? 5 : 4} className="muted">No unit rows yet.</td></tr>}
       </tbody></table>
 
-      {canEdit && <ReRowForm staff={staff} sections={sections} heads={heads} editing={editingRow}
+      {canEdit && <ReRowForm staff={staff} sections={unitChoices} heads={heads} editing={editingRow}
         onSubmit={submitRow} onCancel={() => setEditingRow(null)} />}
       {!canEdit && <p className="muted" style={{ marginTop: 12 }}>Read-only.</p>}
     </div>}
@@ -404,7 +701,7 @@ function ReRowForm({ staff, sections, heads, editing, onSubmit, onCancel }: {
       <label className="rf-unit">Unit
         <select value={form.sectionId} onChange={e => { const sid = e.target.value; const nm = sections.find(s => String(s.id) === sid)?.name; setForm({ ...form, sectionId: sid, unitLabel: sid ? (nm || form.unitLabel) : form.unitLabel }); }}>
           <option value="">— not linked —</option>
-          {sections.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+          {sections.map(s => <option key={s.id} value={s.id}>{s.name}{s.unitKind === 'administrative' ? ' (office)' : ''}</option>)}
         </select>
       </label>
       <label className="rf-label">Label as printed

@@ -100,11 +100,18 @@ export function Positions(){
 
   async function addPosition(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); setError(null);
-    const fd=new FormData(e.currentTarget);
+    // The form element is captured BEFORE the await. React nulls
+    // `event.currentTarget` once the handler returns, so reading it after the
+    // round trip threw — inside the try, where it was reported as "the post
+    // could not be created" although the post had just been created. That is
+    // why a laboratory adding "Reception and Phlebotomy Unit Supervisor" saw
+    // an error, tried again, and was then told the title already existed.
+    const form=e.currentTarget;
+    const fd=new FormData(form);
     try {
       await api('/positions',{method:'POST',body:JSON.stringify({title:fd.get('title'),description:fd.get('description'),reportsToPositionId:fd.get('reportsToPositionId')||null,isCore:fd.get('isCore')==='on'})});
-      e.currentTarget.reset(); load();
-    } catch (err) { setError(errorText(err)); }
+    } catch (err) { setError(errorText(err)); return; }
+    form.reset(); load();
   }
   function startEdit(p:Position){ setEditing(p); setEditForm({ title:p.title, reportsToPositionId:p.reportsToPositionId?String(p.reportsToPositionId):'', isActive:p.isActive!==false, isCore:!!p.isCore }); }
   async function saveEdit(e:FormEvent<HTMLFormElement>){
@@ -467,13 +474,24 @@ type SectionSubtab = typeof SECTION_SUBTABS[number];
  * Services tab and drawn from that module rather than typed in again.
  */
 const ADMIN_SECTION_SUBTABS: readonly SectionSubtab[] = ['Profile', 'Services', 'Equipment', 'Stock & Inventory', 'Staff'];
-const subtabsFor = (kind?: string): readonly SectionSubtab[] =>
-  kind === 'administrative' ? ADMIN_SECTION_SUBTABS : SECTION_SUBTABS;
+/*
+ * A clinical unit that performs no tests keeps its services, its equipment
+ * and its stock — a phlebotomy room has couches, a centrifuge and tubes — but
+ * it has no test menu and no benches to rota people across, because no test
+ * is run there. Asking it for either was asking for records it cannot have.
+ */
+const NON_TESTING_SUBTABS: readonly SectionSubtab[] = ['Profile', 'Services', 'Equipment', 'Stock & Inventory', 'Staff'];
+const subtabsFor = (kind?: string, performsTests = true): readonly SectionSubtab[] =>
+  kind === 'administrative' ? ADMIN_SECTION_SUBTABS : performsTests ? SECTION_SUBTABS : NON_TESTING_SUBTABS;
 
 export function SectionConfig() {
   const [sections, setSections] = useState<SectionConfigRow[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [staff, setStaff] = useState<Staff[]>([]);
+  // The posts, so an office can be pointed at the one that already heads it
+  // — the Stores at the Stores Officer — rather than a second post of the
+  // same name being invented beside it.
+  const [positions, setPositions] = useState<Position[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detail, setDetail] = useState<SectionConfigDetail | null>(null);
   const [subtab, setSubtab] = useState<SectionSubtab>('Profile');
@@ -487,6 +505,7 @@ export function SectionConfig() {
     loadSections();
     api<Department[]>('/departments').then(setDepartments).catch(() => setDepartments([]));
     api<Staff[]>('/staff').then(setStaff).catch(() => setStaff([]));
+    api<Position[]>('/positions').then(setPositions).catch(() => setPositions([]));
   }, []);
   useEffect(() => { if (selectedId != null) { loadDetail(selectedId); setSubtab('Profile'); } }, [selectedId]);
 
@@ -501,12 +520,13 @@ export function SectionConfig() {
   const [newForm, setNewForm] = useState({
     name: '', departmentId: '', code: '', operatingHours: '', serviceSummary: '', description: '',
     unitKind: 'clinical', isPseudo: true, serviceModule: '',
+    performsTests: true, inReassignment: false, headPositionId: '',
   });
   async function createSection(e: FormEvent) {
     e.preventDefault();
     const ok = await call('/section-config/sections', { method: 'POST', body: JSON.stringify(newForm) }, 'Unit created.');
     if (ok) {
-      setNewForm({ name: '', departmentId: '', code: '', operatingHours: '', serviceSummary: '', description: '', unitKind: 'clinical', isPseudo: true, serviceModule: '' });
+      setNewForm({ name: '', departmentId: '', code: '', operatingHours: '', serviceSummary: '', description: '', unitKind: 'clinical', isPseudo: true, serviceModule: '', performsTests: true, inReassignment: false, headPositionId: '' });
       setShowNew(false);
     }
   }
@@ -551,9 +571,27 @@ export function SectionConfig() {
               supervising post. Choosing one here was the second place that
               decided who runs a unit, and the two could disagree. */}
         </div>
+        {newForm.unitKind === 'administrative' && <label>Headed by
+          <select value={newForm.headPositionId} onChange={e => setNewForm({ ...newForm, headPositionId: e.target.value })}>
+            <option value="">Work it out from the unit's name</option>
+            {positions.filter(p => p.isActive !== false).map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+          </select>
+        </label>}
         {newForm.unitKind === 'administrative' && <label className="toggle">
           <input type="checkbox" checked={newForm.isPseudo} onChange={e => setNewForm({ ...newForm, isPseudo: e.target.checked })} />
           Pseudo unit — an appointment rather than a place, and not counted among the laboratory's units
+        </label>}
+        {/* Not every clinical unit runs tests. Reception & Phlebotomy takes
+            the samples and runs none, so it keeps no test menu and no
+            analyser, and nothing in the system asks it for internal quality
+            control, calibration or analyser maintenance. */}
+        {newForm.unitKind === 'clinical' && <label className="toggle">
+          <input type="checkbox" checked={newForm.performsTests} onChange={e => setNewForm({ ...newForm, performsTests: e.target.checked })} />
+          Tests are performed in this unit — it keeps a test menu, analysers, internal quality control and calibration records
+        </label>}
+        {newForm.unitKind === 'administrative' && <label className="toggle">
+          <input type="checkbox" checked={newForm.inReassignment} onChange={e => setNewForm({ ...newForm, inReassignment: e.target.checked })} />
+          List this unit on the monthly staff reassignment schedule
         </label>}
         <label>Service summary<TextField value={newForm.serviceSummary} onValue={nextValue => setNewForm({ ...newForm, serviceSummary: nextValue })} placeholder="Short description of what this unit provides" /></label>
         <label>Description / scope<TextField as="textarea" value={newForm.description} onValue={nextValue => setNewForm({ ...newForm, description: nextValue })} /></label>
@@ -583,11 +621,14 @@ export function SectionConfig() {
             {s.code ? `${s.code} · ` : ''}
             {s.unitKind === 'administrative' ? 'Administrative' : 'Clinical'}
             {s.isPseudo ? ' · pseudo' : ''}
+            {s.unitKind !== 'administrative' && Number(s.performsTests ?? 1) === 0 ? ' · no testing' : ''}
+            {s.unitKind === 'administrative' && Number(s.inReassignment ?? 0) === 1 ? ' · on reassignment' : ''}
             {s.headStaffName ? ` · ${s.headStaffName}` : ''}
           </span>
+          {!s.supervisingPostTitle && <span className="hint warn-hint">No supervising post — nobody can be appointed to run it.</span>}
           <div className="unit-stats">
             <span title="Services offered">🧪 {s.servicesOffered}</span>
-            {s.unitKind !== 'administrative' && <span title="Tests in menu">📋 {s.testCount}</span>}
+            {s.unitKind !== 'administrative' && Number(s.performsTests ?? 1) === 1 && <span title="Tests in menu">📋 {s.testCount}</span>}
             <span title="Equipment">⚙️ {s.equipmentCount}</span>
             <span title="Stock items">📦 {s.inventoryCount}</span>
             <span title="Staff in this unit">👤 {s.staffCount}{s.memberCount ? ` +${s.memberCount}` : ''}</span>
@@ -603,6 +644,7 @@ export function SectionConfig() {
       detail={detail}
       departments={departments}
       staff={staff}
+      positions={positions}
       subtab={subtab}
       onSubtab={setSubtab}
       onClose={() => { setSelectedId(null); setDetail(null); }}
@@ -646,8 +688,8 @@ function AdminUnitServices({ sectionId }: { sectionId: number }) {
   </div>;
 }
 
-function SectionDetailPanel({ detail, departments, staff, subtab, onSubtab, onClose, onDelete, call, sectionId }: {
-  detail: SectionConfigDetail; departments: Department[]; staff: Staff[]; subtab: SectionSubtab;
+function SectionDetailPanel({ detail, departments, staff, positions, subtab, onSubtab, onClose, onDelete, call, sectionId }: {
+  detail: SectionConfigDetail; departments: Department[]; staff: Staff[]; positions: Position[]; subtab: SectionSubtab;
   onSubtab: (t: SectionSubtab) => void; onClose: () => void; onDelete: () => void;
   call: (path: string, options: RequestInit, okMsg?: string) => Promise<boolean>; sectionId: number;
 }) {
@@ -658,6 +700,9 @@ function SectionDetailPanel({ detail, departments, staff, subtab, onSubtab, onCl
     unitKind: (s as { unit_kind?: string }).unit_kind || 'clinical',
     isPseudo: Number((s as { is_pseudo?: number }).is_pseudo ?? 0) === 1,
     serviceModule: (s as { service_module?: string | null }).service_module || '',
+    performsTests: Number(s.performs_tests ?? 1) === 1,
+    inReassignment: Number(s.in_reassignment ?? 0) === 1,
+    headPositionId: s.supervising_post_id ? String(s.supervising_post_id) : (s.head_position_id ? String(s.head_position_id) : ''),
   });
   const [profile, setProfile] = useState(asProfile);
   useEffect(() => { setProfile(asProfile()); }, [s.id]);   // eslint-disable-line react-hooks/exhaustive-deps
@@ -679,7 +724,7 @@ function SectionDetailPanel({ detail, departments, staff, subtab, onSubtab, onCl
     </>}
   >
   <div className="card section-detail">
-    <div className="tabs">{subtabsFor((s as { unit_kind?: string }).unit_kind).map(t => <button key={t} className={subtab === t ? 'active' : ''} onClick={() => onSubtab(t)}>{t}</button>)}</div>
+    <div className="tabs">{subtabsFor((s as { unit_kind?: string }).unit_kind, Number(s.performs_tests ?? 1) === 1).map(t => <button key={t} className={subtab === t ? 'active' : ''} onClick={() => onSubtab(t)}>{t}</button>)}</div>
 
     {subtab === 'Profile' && <form className="form" onSubmit={e => { e.preventDefault(); call(`/section-config/sections/${sectionId}`, { method: 'PUT', body: JSON.stringify(profile) }, 'Unit profile updated.'); }}>
       <div className="form-grid">
@@ -689,6 +734,11 @@ function SectionDetailPanel({ detail, departments, staff, subtab, onSubtab, onCl
         {/* Who runs the unit follows the appointment to its supervising post.
             It was editable here with no connection to the post anybody held,
             which is how a unit and its post came to name different people. */}
+        <label>Supervising post
+          <span className="appt-readonly">
+            {s.supervising_post_title ?? 'None named'}
+          </span>
+        </label>
         <label>Unit supervisor
           <span className="appt-readonly">
             {staff.find(st => Number(st.id) === Number(s.head_staff_id))?.fullName ?? 'Vacant'}
@@ -706,11 +756,33 @@ function SectionDetailPanel({ detail, departments, staff, subtab, onSubtab, onCl
             {ADMIN_UNIT_SERVICES.map(a => <option key={a.module} value={a.module}>{a.label}</option>)}
           </select>
         </label>}
+        {/* An office draws its head from a post the laboratory already has:
+            the Stores Officer heads the Stores, the Quality Manager the
+            Quality Office. Changing it here re-points the post; who holds
+            that post is still settled on the Appointments tab alone. */}
+        {isAdministrative && <label>Headed by
+          <select value={profile.headPositionId} onChange={e => setProfile({ ...profile, headPositionId: e.target.value })}>
+            <option value="">— none —</option>
+            {positions.filter(p => p.isActive !== false).map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+          </select>
+        </label>}
       </div>
       {isAdministrative && <label className="toggle">
         <input type="checkbox" checked={profile.isPseudo} onChange={e => setProfile({ ...profile, isPseudo: e.target.checked })} />
         Pseudo unit — an appointment rather than a place, and not counted among the laboratory's units
       </label>}
+      {isAdministrative && <label className="toggle">
+        <input type="checkbox" checked={profile.inReassignment} onChange={e => setProfile({ ...profile, inReassignment: e.target.checked })} />
+        List this unit on the monthly staff reassignment schedule
+      </label>}
+      {!isAdministrative && <label className="toggle">
+        <input type="checkbox" checked={profile.performsTests} onChange={e => setProfile({ ...profile, performsTests: e.target.checked })} />
+        Tests are performed in this unit — it keeps a test menu, analysers, internal quality control and calibration records
+      </label>}
+      {!isAdministrative && !profile.performsTests && <p className="hint">
+        No test is run here, so this unit has no test menu and no benches, and nothing asks it for internal quality
+        control, calibration or analyser maintenance. Anything already recorded is kept and returns if this is turned back on.
+      </p>}
       <label>Service summary<TextField value={profile.serviceSummary} onValue={nextValue => setProfile({ ...profile, serviceSummary: nextValue })} /></label>
       <label>Description / scope<TextField as="textarea" value={profile.description} onValue={nextValue => setProfile({ ...profile, description: nextValue })} /></label>
       <AppointmentPointer what="Who supervises a unit" />
@@ -2005,9 +2077,10 @@ export function Devices(){
 
   async function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
-    const fd=new FormData(e.currentTarget);
+    const form=e.currentTarget;            // captured before the await: see addPosition
+    const fd=new FormData(form);
     await api('/devices/request-pairing',{method:'POST',body:JSON.stringify({name:fd.get('name'),type:fd.get('type')})});
-    e.currentTarget.reset();
+    form.reset();
     load();
   }
 
@@ -2590,9 +2663,11 @@ export function MyLaboratory() {
   }
   async function addDepartment(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setError(null);
-    const fd = new FormData(e.currentTarget);
-    try { await api('/departments', { method: 'POST', body: JSON.stringify({ name: fd.get('name') }) }); e.currentTarget.reset(); load(); }
-    catch (err) { setError(errorText(err)); }
+    const form = e.currentTarget;          // captured before the await: see addPosition
+    const fd = new FormData(form);
+    try { await api('/departments', { method: 'POST', body: JSON.stringify({ name: fd.get('name') }) }); }
+    catch (err) { setError(errorText(err)); return; }
+    form.reset(); load();
   }
   async function toggleDepartment(d: Department) {
     try { await api(`/departments/${d.id}`, { method: 'PUT', body: JSON.stringify({ isActive: d.is_active ? false : true }) }); load(); }
