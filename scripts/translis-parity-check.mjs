@@ -272,6 +272,56 @@ check('no shared component writes a product name into its own text', nameLeaks.l
     ? `${nameLeaks.join(', ')} name SECHLIMS directly. Use PRODUCT from src/constants/product.`
     : '');
 
+/* ===========================================================================
+   What each host loads before it serves a request
+   ---------------------------------------------------------------------------
+   Several of SECHLIMS's services keep their state in a module-level map that
+   an install* call fills from the database. A host that serves those routes
+   without making the call does not fail — it serves the compiled-in defaults
+   and silently ignores everything the laboratory configured.
+
+   TransLis shipped without installReportingPrecision, so a urea:creatinine
+   ratio reached a form as 79.9573560768 on the installation that sits on the
+   analyser's own PC, while the Reporting Precision page said otherwise. That
+   is the fault this guards.
+   ========================================================================= */
+console.log('\nBoth hosts load what their shared routes depend on');
+console.log('--------------------------------------------------');
+{
+  const sech = readFileSync(join(ROOT, 'server/index.ts'), 'utf8');
+  const trans = readFileSync(join(ROOT, 'translis/server/index.ts'), 'utf8');
+  const called = (source, name) => new RegExp(`\\b${name}\\s*\\(`).test(
+    source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''));
+
+  /*
+   * Every install* SECHLIMS makes, that TransLis must make too because it
+   * serves the route that depends on it. A new one added to SECHLIMS and not
+   * to TransLis fails here rather than at a bench.
+   */
+  const shared = [
+    ['installIdentityRules', 'the patient-number and barcode shapes'],
+    ['installReportingPrecision', 'how many decimal places each parameter is written to'],
+    ['installFormulaStore', "the laboratory's own calculated parameters"],
+    ['installModelRegistry', "the laboratory's own analyser models"],
+  ];
+  for (const [name, what] of shared) {
+    check(`TransLis loads ${what}`, called(trans, name), `translis/server/index.ts never calls ${name}`);
+    check(`  and so does SECHLIMS`, called(sech, name), `server/index.ts never calls ${name}`);
+  }
+
+  // Anything SECHLIMS installs that is not on the list above is either
+  // SECHLIMS's own or an omission nobody has decided about yet.
+  const sechInstalls = [...sech.matchAll(/\b(install[A-Z]\w+)\s*\(/g)].map(m => m[1]);
+  const unconsidered = [...new Set(sechInstalls)]
+    .filter(name => !shared.some(([known]) => known === name))
+    .filter(name => !called(trans, name));
+  check('every install SECHLIMS makes has been considered for TransLis',
+    unconsidered.length === 0,
+    unconsidered.length
+      ? `${unconsidered.join(', ')} are installed by SECHLIMS only. Add each to TransLis, or to the list in this check with a reason.`
+      : '');
+}
+
 /* ------------------------------------------------------------------ summary */
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail === 0) {

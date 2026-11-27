@@ -8875,6 +8875,47 @@ CREATE TABLE IF NOT EXISTS rf_fields (
   UNIQUE(adapter_id, source_code)
 );
 
+-- ---------------------------------------------------------------------------
+-- What the filler has learned about reading a form.
+--
+-- The patient's name, sex, age and date of birth are not labelled on a LHIMS
+-- result page. They are found by shape: a heading that reads like a name, the
+-- word Female, "22 Year(s)", a dd-mm-yyyy date under it. Searching the whole
+-- page by shape works, and it works on every page, every time, from nothing.
+--
+-- This is where the answer is kept instead. The first time a field is found,
+-- WHERE it was found is written down against the form; on every later visit
+-- that place is tried first and the search is the fallback. A place that
+-- keeps working gains confidence, one that stops working loses it, and one
+-- that a person corrects is replaced by what they corrected it to.
+--
+-- No patient detail is stored. The locator is where to look and the shape is
+-- what the value looked like: '22 Year(s)' is kept as 'NN Year(s)'. This
+-- table exists to find a value next time, not to remember this one.
+CREATE TABLE IF NOT EXISTS rf_page_memory (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  adapter_id INTEGER NOT NULL REFERENCES rf_adapters(id) ON DELETE CASCADE,
+  -- patientName | firstName | lastName | sex | age | birthDate | patientId |
+  -- sampleBarcode | collectionDate | collectionTime | sampleName
+  field TEXT NOT NULL,
+  -- How it was found: label | header | table | taught
+  strategy TEXT NOT NULL,
+  -- Where to look: a caption, a column heading, or a CSS path.
+  locator TEXT NOT NULL,
+  -- What the value looked like, digits and letters blanked. Never a value.
+  shape TEXT,
+  -- Times this place held the field, and times it did not.
+  hits INTEGER NOT NULL DEFAULT 0,
+  misses INTEGER NOT NULL DEFAULT 0,
+  -- Set when a person corrected what was read. A taught place outranks every
+  -- other and is never retired automatically.
+  taught_by INTEGER REFERENCES users(id),
+  first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(adapter_id, field, locator)
+);
+CREATE INDEX IF NOT EXISTS idx_rf_page_memory_form ON rf_page_memory(adapter_id, field);
+
 -- Every fill, from the plan that was issued to what the form actually took.
 --
 -- This is what makes "was this result typed or filled, and from which

@@ -357,7 +357,13 @@ check('a plan is built from what the page asked for', scanPlan.status === 200 &&
   JSON.stringify(scanPlan.json).slice(0, 200));
 
 const placed = Object.fromEntries((scanPlan.json?.assignments ?? []).map(a => [a.fieldLabel, a.value]));
-check('WBC went to the WBC box', placed['WBC'] === '7.42', JSON.stringify(placed).slice(0, 200));
+/*
+ * 7.42 arrives and 7.4 is written: a white cell count is reported to one
+ * decimal place, and that is true of the box whether or not the box states
+ * its unit. The analyser's own 7.42 stays on the record untouched.
+ */
+check('WBC went to the WBC box, at its reporting precision',
+  placed['WBC'] === '7.4', JSON.stringify(placed).slice(0, 200));
 check('an absolute and a percentage both landed, each in its own box',
   placed['NEUT#'] === '2.50' && placed['NEUT%'] === '52.1', JSON.stringify(placed));
 check('nothing was put in a box the analyser sent nothing for',
@@ -431,8 +437,10 @@ check('SGPT reached “Alanine Aminotransferase (ALT)”', lftPlaced['Alanine Am
   JSON.stringify(lftPlaced));
 check('SGOT reached “Aspartate Aminotransferase (AST)”', lftPlaced['Aspartate Aminotransferase (AST)'] === 'SGOT=31');
 check('GGT reached “Gamma Glutamyltransferase (GGT)”', lftPlaced['Gamma Glutamyltransferase (GGT)'] === 'GGT=22');
+// Both are proteins in g/L and both are reported as whole numbers.
 check('ALB reached ALBUMIN and TP reached TOTAL PROTEIN',
-  lftPlaced['ALBUMIN'] === 'ALB=41.2' && lftPlaced['TOTAL PROTEIN'] === 'TP=71.0');
+  lftPlaced['ALBUMIN'] === 'ALB=41' && lftPlaced['TOTAL PROTEIN'] === 'TP=71',
+  JSON.stringify([lftPlaced['ALBUMIN'], lftPlaced['TOTAL PROTEIN']]));
 check('TBIL and DBIL were told apart',
   lftPlaced['TOTAL BILIRUBIN'] === 'TBIL=12.4' && lftPlaced['DIRECT BILIRUBIN'] === 'DBIL=3.1');
 check('INDIRECT BILIRUBIN was left empty, the analyser having sent none',

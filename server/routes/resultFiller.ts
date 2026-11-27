@@ -49,7 +49,8 @@ import {
   currentFillerDisplay, saveFillerDisplay, DEFAULT_FILLER_DISPLAY,
 } from '../services/identityRules.js';
 import { MAX_DECIMALS, decimalsFor } from '../../shared/constants/reportingPrecision.js';
-import { mergePatient, type DemographicInput, type PatientContext } from '../../shared/constants/patientContext.js';
+import { mergePatient, type DemographicInput, type PatientContext, type SpecimenDetails } from '../../shared/constants/patientContext.js';
+import { recall as recallPageMemory, remember as rememberPage, forget as forgetPage, type Observation } from '../services/resultFiller/pageMemory.js';
 import { calculate, type CalculationOutcome } from '../../shared/constants/calculationEngine.js';
 import { evaluateFormula } from '../../shared/constants/formulaEngine.js';
 import { allFormulas, checkDraft, isBuiltIn, removeFormula, restoreFormula, saveFormula } from '../services/clinicalFormulaStore.js';
@@ -133,10 +134,62 @@ function demographicsFrom(body: any): DemographicInput {
   return {
     patientId: take('patientId'),
     patientName: take('patientName'),
+    firstName: take('firstName'),
+    middleNames: take('middleNames'),
+    lastName: take('lastName'),
     sex: take('sex'),
     birthDate: take('birthDate'),
     age: take('age'),
   };
+}
+
+/**
+ * The specimen, as the result page's own Sample Details table records it.
+ *
+ * Carried because the laboratory asked for it to be kept, and used for one
+ * thing beyond the record: the collection date is when the sample was drawn,
+ * which is the moment an age and a reference interval belong to.
+ */
+function specimenFrom(body: any): SpecimenDetails {
+  const raw = (body?.detectedDemographics ?? {}) as Record<string, unknown>;
+  const take = (key: string) => {
+    const value = String(raw?.[key] ?? '').trim();
+    return value ? value.slice(0, 60) : null;
+  };
+  return {
+    sampleBarcode: take('sampleBarcode'),
+    sampleName: take('sampleName'),
+    sampleStatus: take('sampleStatus'),
+    collectionDate: take('specimenDate'),
+    collectionTime: take('collectionTime'),
+    collectionLocation: take('collectionLocation'),
+  };
+}
+
+/**
+ * A page's date and time as an instant the age arithmetic can use.
+ *
+ * Pages write dd-mm-yyyy, and a bare 27-11-2026 parses as nothing at all, so
+ * the age silently fell back to whatever was stated. Where the order cannot
+ * be told apart, day first is taken, as everywhere else in this system.
+ */
+function instantFrom(date: string | null, time: string | null): string | null {
+  if (!date) return null;
+  const parts = date.trim().split(/[-/.]/).map(p => p.trim());
+  if (parts.length !== 3) return null;
+  const pad = (v: string) => v.padStart(2, '0');
+  const iso = parts[0].length === 4
+    ? `${parts[0]}-${pad(parts[1])}-${pad(parts[2])}`
+    : Number(parts[1]) > 12
+      ? `${parts[2]}-${pad(parts[0])}-${pad(parts[1])}`
+      : `${parts[2]}-${pad(parts[1])}-${pad(parts[0])}`;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || Number.isNaN(Date.parse(`${iso}T00:00:00Z`))) return null;
+
+  const clock = /(\d{1,2}):(\d{2})\s*(am|pm)?/i.exec(String(time ?? ''));
+  if (!clock) return iso;
+  let hour = Number(clock[1]) % 12;
+  if (/pm/i.test(clock[3] ?? '')) hour += 12;
+  return `${iso} ${String(hour).padStart(2, '0')}:${clock[2]}`;
 }
 
 /**
@@ -156,7 +209,15 @@ function patientFor(body: any, transmission: { demographics: any; instrumentRunA
       age: transmission.demographics?.age ?? null,
     } : null,
     manual: (body?.manualDemographics ?? null) as DemographicInput | null,
-    specimenDate: transmission?.instrumentRunAt ?? transmission?.receivedAt ?? null,
+    /*
+     * When the sample was DRAWN, in preference to when it was run.
+     *
+     * The page's Sample Details table states the collection date and time;
+     * the analyser states when it got to the tube. They are usually the same
+     * day and, when they are not, the age belongs to the day of the draw.
+     */
+    specimenDate: instantFrom(specimenFrom(body).collectionDate, specimenFrom(body).collectionTime)
+      ?? transmission?.instrumentRunAt ?? transmission?.receivedAt ?? null,
   });
 }
 
@@ -354,7 +415,18 @@ export function resultFillerRoutes() {
     res.json({
       user: { id: req.user!.id, username: req.user!.username },
       device: { code: req.fillerDevice?.device_code, label: req.fillerDevice?.label },
-      adapters: rows.map(row => publicAdapter(row, adapterFields(db, row.id))),
+      adapters: rows.map(row => ({
+        ...publicAdapter(row, adapterFields(db, row.id)),
+        /*
+         * Where this form has held each patient detail before.
+         *
+         * Sent with the form itself because the extension fetches this once
+         * and keeps it: recalling what was learned costs no extra request,
+         * and a remembered place is tried before the shape search rather
+         * than instead of it.
+         */
+        memory: recallPageMemory(getDb, row.id),
+      })),
       matched: url ? rows.filter(row => urlMatches(row.url_pattern, row.url_match_mode as any, url)).map(row => row.adapter_code) : [],
       mayConfigure: true,
       // How the panel should look, as an administrator set it. Sent with the
@@ -397,6 +469,18 @@ export function resultFillerRoutes() {
     const { verdict, candidate, tried } = verifyCandidates(db, adapter, candidates);
     const fields = tidyDetectedFields(req.body?.detectedFields);
     const identifiers = tidyDetectedIdentifiers(req.body?.detectedIdentifiers);
+
+    /*
+     * What this scan learned about reading this form.
+     *
+     * Recorded here because the extension is already making this request:
+     * learning costs the bench nothing — no click, no wait, no question —
+     * which is the only way it was ever going to be acceptable on a panel
+     * that exists for being fast.
+     */
+    try {
+      rememberPage(getDb, adapter.id, (req.body?.demographicsTrace ?? []) as Observation[]);
+    } catch { /* a page that cannot teach us anything still fills */ }
 
     res.json({
       status: verdict.status,
@@ -1008,6 +1092,43 @@ export function resultFillerRoutes() {
    * that sends "SGPT" — and is taught here once rather than waiting for a new
    * extension to be built and distributed.
    */
+  /* ========================================================================
+     What the filler has learned about reading a form
+     ======================================================================= */
+
+  /** Everything remembered about one form, for the page that shows it. */
+  router.get('/forms/:id/memory', numericOnly, requirePermission(F, 'view'), (req, res) => {
+    res.json({ memory: recallPageMemory(getDb, Number(req.params.id)) });
+  });
+
+  /**
+   * Correct what the filler reads for one detail on one form.
+   *
+   * A place supplied here is marked taught: it outranks every place found by
+   * searching, and it is never retired by the arithmetic that retires one
+   * that has stopped working. Somebody said so.
+   */
+  router.post('/forms/:id/memory', numericOnly, requirePermission(F, 'edit'), (req, res) => {
+    const adapterId = Number(req.params.id);
+    const field = String(req.body?.field ?? '').trim();
+    const locator = String(req.body?.locator ?? '').trim();
+    if (!field || !locator) return res.status(400).json({ error: 'A field and where to find it are both needed.' });
+    const written = rememberPage(getDb, adapterId, [{
+      field, locator, strategy: 'taught', value: req.body?.value ?? null, taughtBy: req.user!.id,
+    }]);
+    if (!written) return res.status(400).json({ error: `${field} is not a detail this form can be taught.` });
+    res.json({ memory: recallPageMemory(getDb, adapterId) });
+  });
+
+  /** Forget a place, so the next scan finds the detail afresh. */
+  router.delete('/forms/:id/memory', numericOnly, requirePermission(F, 'edit'), (req, res) => {
+    const adapterId = Number(req.params.id);
+    const field = String(req.query?.field ?? '').trim();
+    if (!field) return res.status(400).json({ error: 'Which detail should be forgotten?' });
+    forgetPage(getDb, adapterId, field, String(req.query?.locator ?? '') || null);
+    res.json({ memory: recallPageMemory(getDb, adapterId) });
+  });
+
   router.get('/aliases', requirePermission(F, 'view'), (req, res) => {
     const db = getDb();
     const all = db.prepare(`SELECT a.*, COALESCE(a.withdrawn, 0) AS withdrawn,

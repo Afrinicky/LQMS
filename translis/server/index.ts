@@ -39,6 +39,8 @@ import { transmissionReportRoutes } from '../../server/routes/transmissionReport
 import { optionalAuth } from '../../server/middleware/auth.js';
 import { ensureDataDirs, getDb } from '../../server/db/database.js';
 import { installModelRegistry } from '../../server/services/instrumentModels.js';
+import { installIdentityRules, installReportingPrecision } from '../../server/services/identityRules.js';
+import { installFormulaStore } from '../../server/services/clinicalFormulaStore.js';
 import { SignatureRequiredError } from '../../server/services/signatureService.js';
 
 import { PRODUCT, PRODUCT_LONG } from './brand.js';
@@ -79,6 +81,22 @@ export function createTransLisServer() {
    * TransLis is what sits on the analyser's own PC.
    */
   installModelRegistry(getDb);
+
+  /*
+   * Everything else SECHLIMS loads before it serves a request, loaded here
+   * too, because TransLis serves the same routes from the same code.
+   *
+   * Leaving these out was not a missing feature but a silent one. The
+   * reporting-precision table lives in a module-level map that these fill
+   * from the database; unfilled, TransLis served the compiled-in defaults and
+   * ignored every decimal place the laboratory had set — on the installation
+   * that sits on the analyser's own PC and does most of the populating. The
+   * same went for the patient-number and barcode shapes, and for formulae a
+   * laboratory had edited, disabled or added.
+   */
+  installIdentityRules(getDb);
+  installReportingPrecision(getDb);
+  installFormulaStore(getDb);
 
   const app = express();
   app.use(cors({ origin: true, credentials: true }));

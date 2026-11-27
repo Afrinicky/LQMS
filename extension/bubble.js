@@ -507,7 +507,14 @@
 
   /** One pass over the page: what identifies it, and what it is asking for. */
   function scanPage() {
-    return { identifiers: detectIdentifiers(), fields: detectFields(), demographics: detectDemographics() };
+    /*
+     * Identifiers first: the demographics read the patient number off them
+     * rather than matching its shape a second time, so they have to be this
+     * scan's and not the last one's.
+     */
+    const identifiers = detectIdentifiers();
+    const demographics = detectDemographics(identifiers);
+    return { identifiers, fields: detectFields(), demographics, demographicsTrace };
   }
 
   /* ---- who the patient is ------------------------------------------------ */
@@ -533,12 +540,196 @@
     ['sex', /^(sex|gender)$/i],
     ['age', /^age$/i],
     ['birthDate', /^(d\.?o\.?b\.?|date of birth|birth date|birthdate|birth)$/i],
-    ['patientName', /^(patient name|name of patient|full name)$/i],
+    ['patientName', /^(patient name|name of patient|full name|patient)$/i],
     ['specimenDate', /^(specimen date|sample date|collection date|collected|date collected|attendance date|visit date)$/i],
   ];
+  /*
+   * The sample barcode and the collection time are deliberately NOT above.
+   * They are column headings in a table, and the caption walk takes whatever
+   * follows a caption — which for a <th> is the NEXT COLUMN'S HEADING. It
+   * read the collection time as "Collection Location". They are read from the
+   * table by column instead, in readSampleDetails.
+   */
 
-  function detectDemographics() {
+  /* ==========================================================================
+     Reading the patient off a result page
+     --------------------------------------------------------------------------
+     LHIMS labels most of its page and labels none of the part that matters.
+     The name is a heading, the sex and age are bare text under it, and the
+     date of birth is bare text under that. There is nothing to key on but the
+     shapes themselves, so the shapes are written down here once.
+     ======================================================================= */
+
+  /*
+   * An age, in any unit a register writes one in.
+   *
+   * LHIMS writes "21 Year(s)", and the same field has been seen as Years,
+   * YEARS, year(s), YEAR(S), yrs, yr and 20yrs with no space. A baby is
+   * "11 Month(s)", "36 Week(s)" or "0 Day(s)" — never years, because years
+   * would say nothing about a baby.
+   *
+   * The unit is captured WITH the number and travels with it. Read as a bare
+   * number, "11 Month(s)" is eleven years old and gets an adult's reference
+   * intervals; the host reads the unit and converts, and this is where the
+   * unit has to survive.
+   */
+  const AGE_SHAPE = /\b(\d{1,3}(?:\.\d{1,2})?)\s*(years?|yrs?|y|months?|mths?|mons?|mos?|mo|weeks?|wks?|w|days?|dys?|d)\b\s*(?:\(\s*s\s*\))?/i;
+  const SEX_SHAPE = /\b(male|female)\b/i;
+  /** dd-mm-yyyy, dd/mm/yyyy and the ISO order, which is what registers write. */
+  const DATE_SHAPE = /\b(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b/;
+
+  /*
+   * Words that appear in a patient header and are not a patient's name.
+   *
+   * A name is recognised by shape — letters, two or more words — and a page
+   * is full of two-word headings. These are the ones that sit close enough to
+   * the name to be mistaken for it.
+   */
+  const NOT_A_NAME = /^(basic information|patient details|patient|allergies|patient tags|sample details|membership type|blood group|is deceased|is pregnant|is staff patient|service parameters|lab result|lab report verification|male|female|none|nil|na|n\/a)$/i;
+
+  /**
+   * Is this text a person's name?
+   *
+   * Letters, apostrophes and hyphens, in two or more words. No digits, which
+   * rules out an identifier, a date and a money amount; nothing from the list
+   * above; and a length a name actually has.
+   */
+  function looksLikeName(text) {
+    const value = squash(text);
+    if (!value || value.length < 3 || value.length > 70) return false;
+    if (NOT_A_NAME.test(value)) return false;
+    if (/\d/.test(value)) return false;
+    if (!/^[\p{L}][\p{L}'\-. ]*$/u.test(value)) return false;
+    return value.split(/\s+/).filter(Boolean).length >= 2;
+  }
+
+  /**
+   * Split a full name into its parts.
+   *
+   * First word is the given name, last is the family name, anything between
+   * is a middle name. Nothing is reordered: a register that writes the family
+   * name first would be mis-split by any rule, and guessing which convention
+   * a page follows is worse than carrying the whole name as written.
+   */
+  function splitName(full) {
+    const parts = squash(full).split(/\s+/).filter(Boolean);
+    if (!parts.length) return null;
+    return {
+      full: parts.join(' '),
+      firstName: parts[0],
+      middleNames: parts.slice(1, -1).join(' ') || null,
+      lastName: parts.length > 1 ? parts[parts.length - 1] : null,
+    };
+  }
+
+  /*
+   * Where each detail was found this time, reported back so the host can
+   * learn the form. Reset at the start of every scan.
+   */
+  let demographicsTrace = [];
+
+  /** Note that `field` came from `locator`, found by `strategy`. */
+  function traceFound(field, strategy, locator, value) {
+    if (!field || !locator) return;
+    demographicsTrace.push({ field, strategy, locator: String(locator).slice(0, 300), value });
+  }
+
+  /** Note that a remembered place was tried and held nothing. */
+  function traceMissed(field, strategy, locator) {
+    demographicsTrace.push({ field, strategy, locator: String(locator).slice(0, 300), missed: true });
+  }
+
+  /**
+   * What this form taught us last time, best place first.
+   *
+   * Tried BEFORE the shape search, never instead of it: a remembered place
+   * that has stopped holding the value falls through to the search, and the
+   * miss is reported so the host can retire it.
+   */
+  function recalledPlaces(field) {
+    const memory = state.adapter?.memory;
+    if (!Array.isArray(memory)) return [];
+    return memory.filter(entry => entry && entry.field === field);
+  }
+
+  /**
+   * Read one detail from a place this form has held it before.
+   *
+   * A locator is a caption for the label walk, a column heading for the
+   * sample table, or a CSS path. Only the CSS path is resolved here; the
+   * other two are what the ordinary passes already search for, and finding
+   * them again is the ordinary pass doing its job.
+   */
+  /*
+   * The shape each detail takes, so a remembered PLACE still yields the right
+   * VALUE.
+   *
+   * A locator narrows where to look; it does not say what to take. The block
+   * that holds the sex also holds the name, the age and the date of birth,
+   * and returning its whole text as the sex would be worse than not
+   * remembering at all. So the place is recalled and the shape still does the
+   * extracting — on one element's text instead of the whole page.
+   */
+  const FIELD_SHAPES = {
+    sex: text => (SEX_SHAPE.exec(text) ?? [])[1] ?? null,
+    age: text => { const m = AGE_SHAPE.exec(text); return m ? squash(m[0]) : null; },
+    birthDate: text => (DATE_SHAPE.exec(text) ?? [])[1] ?? null,
+    patientName: text => (looksLikeName(text) ? squash(text) : null),
+  };
+
+  function readRemembered(field) {
+    for (const place of recalledPlaces(field)) {
+      if (!String(place.locator).startsWith('css:')) continue;
+      let node = null;
+      try { node = document.querySelector(String(place.locator).slice(4)); } catch { node = null; }
+      if (!node || (elements.host && elements.host.contains(node))) {
+        traceMissed(field, place.strategy || 'header', place.locator);
+        continue;
+      }
+      const text = squash(textOf(node));
+      const extract = FIELD_SHAPES[field];
+      const value = extract ? extract(text) : text;
+      if (value && !/^(na|n\/a|nil|none|-{1,2})$/i.test(value)) {
+        traceFound(field, place.taught ? 'taught' : 'header', place.locator, value);
+        return value;
+      }
+      traceMissed(field, place.strategy || 'header', place.locator);
+    }
+    return null;
+  }
+
+  /** A short, stable CSS path to one element, for remembering where it was. */
+  function cssPathOf(node) {
+    if (!node || node.nodeType !== 1) return null;
+    const steps = [];
+    let current = node;
+    for (let depth = 0; current && current.nodeType === 1 && depth < 6; depth++) {
+      if (current.id) { steps.unshift(`#${CSS.escape(current.id)}`); break; }
+      const tag = current.tagName.toLowerCase();
+      if (tag === 'body' || tag === 'html') break;
+      const parent = current.parentElement;
+      if (!parent) { steps.unshift(tag); break; }
+      const siblings = [...parent.children].filter(child => child.tagName === current.tagName);
+      steps.unshift(siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(current) + 1})` : tag);
+      current = parent;
+    }
+    return steps.length ? `css:${steps.join(' > ')}` : null;
+  }
+
+  function detectDemographics(identifiers) {
     const out = {};
+    demographicsTrace = [];
+
+    /*
+     * What this form has held before, tried first. Everything below still
+     * runs: a remembered place only saves the search, it never replaces it,
+     * so a page that has been redesigned reads correctly on the first visit
+     * after the change rather than reading stale.
+     */
+    for (const field of ['patientName', 'sex', 'age', 'birthDate', 'patientId']) {
+      const value = readRemembered(field);
+      if (value) out[field] = value;
+    }
     const captions = document.querySelectorAll('b, strong, label, th, td, span, div, dt, p');
     for (const caption of captions) {
       if (elements.host && elements.host.contains(caption)) continue;
@@ -577,6 +768,7 @@
         if (!value || /^(na|n\/a|nil|none|unknown|-{1,2})$/i.test(value)) continue;
         if (DEMOGRAPHIC_LABELS.some(([, pattern]) => pattern.test(value.replace(/[:?\s]+$/, '')))) continue;
         out[field[0]] = value;
+        traceFound(field[0], 'label', `label:${label}`, value);
         break;
       }
     }
@@ -591,41 +783,229 @@
      * block that also holds one of the others, so a date somewhere else on
      * the page cannot be taken for a date of birth.
      */
-    if (!out.sex || !out.age || !out.birthDate) readPatientHeader(out);
+    if (!out.sex || !out.age || !out.birthDate || !out.patientName) readPatientHeader(out);
+    readSampleDetails(out);
+
+    /*
+     * The patient number, which the page prints under the photograph with no
+     * caption at all. The identifiers already detected know its shape — that
+     * is what they are for — so the one the page calls a patient is taken
+     * from there rather than matched a second time here.
+     */
+    if (!out.patientId) {
+      const found = (identifiers ?? []).find(i => i.kind === 'patient');
+      if (found?.value) {
+        out.patientId = String(found.value).slice(0, 60);
+        traceFound('patientId', 'label', `identifier:${found.label || found.kind}`, out.patientId);
+      }
+    }
+
+    // The name as its parts, so the panel can show all of them.
+    if (out.patientName) {
+      const parts = splitName(out.patientName);
+      if (parts) {
+        out.patientName = parts.full;
+        out.firstName = parts.firstName;
+        if (parts.middleNames) out.middleNames = parts.middleNames;
+        if (parts.lastName) out.lastName = parts.lastName;
+      }
+    }
     return out;
   }
 
+  /**
+   * The patient header, which labels nothing.
+   *
+   * LHIMS prints the name as a heading and the sex, age and date of birth as
+   * bare text beneath it:
+   *
+   *     AKUA BOATENG MENSAH
+   *     Female  -  22 Year(s)
+   *     08-04-2004
+   *     AS-A07-BBB1234
+   *
+   * Each of those has an unmistakable shape, so they are read where no label
+   * supplied them, and only out of a block that holds at least two of them —
+   * which is what makes it the patient's own block rather than a date
+   * somewhere else on the page.
+   */
   function readPatientHeader(out) {
-    const SEX = /\b(male|female)\b/i;
-    const AGE = /\b(\d{1,3})\s*(?:year|yr)s?\b/i;
-    const DATE = /\b(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b/;
-
     /*
-     * The block that holds the MOST of the three, and the tightest such block.
+     * The block holding the MOST of the three, and the tightest such block.
      *
      * Most first, then shortest: a header holding sex, age and date of birth
      * contains a smaller element holding only sex and age, and taking the
      * shortest match outright would settle on that one and lose the date.
      */
     let best = null;
+    let bestText = '';
     let bestScore = 0;
-    for (const block of document.querySelectorAll('div, td, section, header, li')) {
+    for (const block of document.querySelectorAll('div, td, section, header, li, article')) {
       if (elements.host && elements.host.contains(block)) continue;
       const text = squash(block.textContent);
-      if (!text || text.length > 260) continue;
-      // Two of the three together is what makes this the patient's own block.
-      const score = (SEX.test(text) ? 1 : 0) + (AGE.test(text) ? 1 : 0) + (DATE.test(text) ? 1 : 0);
+      if (!text || text.length > 400) continue;
+      const score = (SEX_SHAPE.test(text) ? 1 : 0) + (AGE_SHAPE.test(text) ? 1 : 0) + (DATE_SHAPE.test(text) ? 1 : 0);
       if (score < 2) continue;
-      if (score > bestScore || (score === bestScore && best && text.length < best.length)) {
-        best = text;
+      if (score > bestScore || (score === bestScore && text.length < bestText.length)) {
+        best = block;
+        bestText = text;
         bestScore = score;
       }
     }
     if (!best) return;
 
-    if (!out.sex) { const m = SEX.exec(best); if (m) out.sex = m[1]; }
-    if (!out.age) { const m = AGE.exec(best); if (m) out.age = m[1]; }
-    if (!out.birthDate) { const m = DATE.exec(best); if (m) out.birthDate = m[1]; }
+    const here = cssPathOf(best);
+    if (!out.sex) {
+      const m = SEX_SHAPE.exec(bestText);
+      if (m) { out.sex = m[1]; traceFound('sex', 'header', here ?? 'header:patient-block', m[1]); }
+    }
+    /*
+     * The age is taken WITH its unit — '22 Year(s)', not '22'. The host reads
+     * the unit and converts; handing it a bare number would make every
+     * infant an adult.
+     */
+    if (!out.age) {
+      const m = AGE_SHAPE.exec(bestText);
+      if (m) { out.age = squash(m[0]); traceFound('age', 'header', here ?? 'header:patient-block', out.age); }
+    }
+
+    /*
+     * The date of birth, and only the date of birth.
+     *
+     * A result page carries several dates — attendance, collection, report —
+     * and the one under the age is the only one that is a birth date. It is
+     * taken from the patient block alone, and where the block holds more than
+     * one date, the one that agrees with the stated age is taken.
+     */
+    if (!out.birthDate) {
+      const dates = [...bestText.matchAll(new RegExp(DATE_SHAPE, 'g'))].map(m => m[1]);
+      out.birthDate = dates.length > 1 ? (pickBirthDate(dates, out.age) ?? dates[0]) : dates[0] ?? undefined;
+      if (!out.birthDate) delete out.birthDate;
+      else traceFound('birthDate', 'header', here ?? 'header:patient-block', out.birthDate);
+    }
+
+    /*
+     * The name is the heading of the block the sex and age are in: the first
+     * thing inside it that reads as a person's name. Searched innermost-first
+     * so a heading element wins over the whole block's run-together text.
+     */
+    if (!out.patientName) {
+      for (const node of [...best.querySelectorAll('h1, h2, h3, h4, h5, h6, b, strong, a, span, div, p')]) {
+        if (elements.host && elements.host.contains(node)) continue;
+        const own = squash(node.textContent);
+        if (looksLikeName(own)) {
+          out.patientName = own;
+          traceFound('patientName', 'header', cssPathOf(node) ?? 'header:patient-block', own);
+          break;
+        }
+      }
+      // A heading that sits just ABOVE the block rather than inside it.
+      if (!out.patientName) {
+        let sibling = best.previousElementSibling;
+        for (let steps = 0; sibling && steps < 3; steps++, sibling = sibling.previousElementSibling) {
+          const own = squash(sibling.textContent);
+          if (looksLikeName(own)) {
+            out.patientName = own;
+            traceFound('patientName', 'header', cssPathOf(sibling) ?? 'header:above-patient-block', own);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Which of several dates in the patient block is the date of birth.
+   *
+   * The one that agrees with the age the page states. A page showing
+   * "22 Year(s)" beside 08-04-2004 and 27-11-2026 is telling us which is
+   * which, and reading the age is how we hear it.
+   */
+  function pickBirthDate(dates, ageText) {
+    const stated = ageText ? AGE_SHAPE.exec(String(ageText)) : null;
+    if (!stated) return null;
+    const value = Number(stated[1]);
+    const unit = String(stated[2] || 'y').toLowerCase()[0];
+    const now = new Date();
+    for (const text of dates) {
+      const iso = isoFromLoose(text);
+      if (!iso) continue;
+      const born = new Date(`${iso}T00:00:00Z`);
+      if (Number.isNaN(born.getTime()) || born > now) continue;
+      const days = (now - born) / 86400000;
+      const expected = unit === 'y' ? value * 365.25
+        : unit === 'm' ? value * 30.436875
+          : unit === 'w' ? value * 7 : value;
+      // Within a year for an age stated in years, a month otherwise.
+      if (Math.abs(days - expected) <= (unit === 'y' ? 366 : 31)) return text;
+    }
+    return null;
+  }
+
+  /** dd-mm-yyyy or yyyy-mm-dd to yyyy-mm-dd. Day-first where it is ambiguous. */
+  function isoFromLoose(text) {
+    const parts = String(text).split(/[-/.]/).map(p => p.trim());
+    if (parts.length !== 3) return null;
+    if (parts[0].length === 4) return `${parts[0]}-${pad(parts[1])}-${pad(parts[2])}`;
+    const [a, b, c] = parts;
+    if (Number(a) > 12) return `${c}-${pad(b)}-${pad(a)}`;
+    if (Number(b) > 12) return `${c}-${pad(a)}-${pad(b)}`;
+    return `${c}-${pad(b)}-${pad(a)}`;
+  }
+
+  function pad(value) { return String(value).padStart(2, '0'); }
+
+  /**
+   * The specimen, from the table the result page prints it in.
+   *
+   * LHIMS lists it under Sample Details, one row per specimen, with the
+   * barcode, the collection date and the collection time in their own
+   * columns. Read by COLUMN HEADING rather than by position, because a column
+   * order is a layout decision and headings are not.
+   */
+  function readSampleDetails(out) {
+    const WANTED = [
+      ['sampleBarcode', /^(sample )?barcode$/i],
+      ['specimenDate', /^collection date$/i],
+      ['collectionTime', /^collection time$/i],
+      ['sampleName', /^sample name$/i],
+      ['sampleStatus', /^sample status$/i],
+      ['collectionLocation', /^collection location$/i],
+    ];
+    for (const table of document.querySelectorAll('table')) {
+      if (elements.host && elements.host.contains(table)) continue;
+      const headers = [...table.querySelectorAll('thead th, thead td, tr:first-child th')]
+        .map(cell => squash(cell.textContent).replace(/[:?\s]+$/, ''));
+      if (!headers.length) continue;
+
+      const columns = {};
+      for (const [field, pattern] of WANTED) {
+        const index = headers.findIndex(head => pattern.test(head));
+        if (index >= 0) columns[field] = index;
+      }
+      // A barcode alone is not enough to call this the sample table.
+      if (Object.keys(columns).length < 2) continue;
+
+      const row = table.querySelector('tbody tr') ?? table.querySelectorAll('tr')[1];
+      if (!row) continue;
+      const cells = [...row.children].map(cell => squash(cell.textContent));
+      for (const [field, index] of Object.entries(columns)) {
+        const value = cells[index];
+        if (!value || /^(na|n\/a|nil|none|-{1,2})$/i.test(value)) continue;
+        /*
+         * A labelled value already read off the page is not overwritten —
+         * except the specimen date. The caption walk takes that from the
+         * attendance date, which is the day the patient came in; the
+         * collection date is the day the sample was drawn, and the age a
+         * result belongs to is the age on the day of the sample.
+         */
+        if (!out[field] || field === 'specimenDate') {
+          out[field] = value.slice(0, 60);
+          traceFound(field, 'table', `column:${headers[index]}`, out[field]);
+        }
+      }
+      return;
+    }
   }
 
   /**
@@ -856,7 +1236,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
   const state = {
     adapter: null,
     /** What the last scan of the page found. */
-    scan: { identifiers: [], fields: [], demographics: {} },
+    scan: { identifiers: [], fields: [], demographics: {}, demographicsTrace: [] },
     /**
      * Patient details typed in here because nothing else holds them — a
      * weight for a creatinine clearance, an age the register never recorded.
@@ -1089,13 +1469,34 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
   function patientLine() {
     const patient = state.verdict?.patient;
     if (!patient) return '';
+    const rows = [];
+
+    /*
+     * The whole name, not the first of it.
+     *
+     * A BT1500 is handed a first name and nothing else, and the panel showed
+     * that while the page itself carried all three. Whichever source holds
+     * the fuller name is the one shown.
+     */
+    if (patient.patientName) {
+      rows.push(`<div class="row"><span>Name</span><strong>${escapeHtml(patient.patientName)}</strong></div>`);
+    }
+
     const parts = [];
     if (patient.sex) parts.push(patient.sex === 'M' ? 'Male' : 'Female');
-    if (patient.age !== null && patient.age !== undefined) parts.push(`${patient.age} yr`);
-    if (!parts.length) return '';
-    const conflict = (patient.conflicts || []).length
-      ? `<span class="flag warn">${escapeHtml((patient.conflicts || []).map(c => c.field).join(', '))} differs</span>` : '';
-    return `<div class="row"><span>Patient details</span><strong>${escapeHtml(parts.join(' · '))}${conflict}</strong></div>`;
+    /*
+     * The age as the register states it — '11 months', '36 weeks' — and not
+     * as whole years, which is 0 for every infant and says nothing about
+     * which infant.
+     */
+    if (patient.ageDetail?.label) parts.push(patient.ageDetail.label);
+    else if (patient.age !== null && patient.age !== undefined) parts.push(`${patient.age} yr`);
+    if (parts.length) {
+      const conflict = (patient.conflicts || []).length
+        ? `<span class="flag warn">${escapeHtml((patient.conflicts || []).map(c => c.field).join(', '))} differs</span>` : '';
+      rows.push(`<div class="row"><span>Patient details</span><strong>${escapeHtml(parts.join(' · '))}${conflict}</strong></div>`);
+    }
+    return rows.join('');
   }
 
   /*
@@ -1516,6 +1917,9 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       adapterCode: state.adapter.adapterCode,
       detectedIdentifiers: state.scan.identifiers,
       detectedDemographics: state.scan.demographics || {},
+      // Where each detail was found, so the host learns this form. Sent on a
+      // request that was already being made; nothing waits on it.
+      demographicsTrace: state.scan.demographicsTrace || [],
       manualInputs: state.manualInputs,
       detectedFields: state.scan.fields,
       url: location.href,
@@ -1551,6 +1955,9 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       adapterCode: state.adapter.adapterCode,
       detectedIdentifiers: state.scan.identifiers,
       detectedDemographics: state.scan.demographics || {},
+      // Where each detail was found, so the host learns this form. Sent on a
+      // request that was already being made; nothing waits on it.
+      demographicsTrace: state.scan.demographicsTrace || [],
       manualInputs: state.manualInputs,
       detectedFields: state.scan.fields,
       messageId: state.chosenId || undefined,

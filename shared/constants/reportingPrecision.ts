@@ -103,12 +103,12 @@ const ANALYTES: Array<[string[], ByUnit]> = [
   [['CHOLESTEROL HDL RATIO', 'CHOL HDL RATIO', 'TC HDL RATIO'], { '*': 1 }],
   [['BUN CREATININE RATIO', 'BUN CR RATIO'], { '*': 1 }],
   /*
-   * A ratio to one decimal place. A whole number loses a tenth of a range
-   * that commonly runs from about 40 to 100, and the figure costs nothing to
-   * carry. Any laboratory reporting it differently sets its own under
-   * Reporting precision.
+   * A whole number, because the reference interval it is read against is one:
+   * LHIMS states 40-100 for it, and G10.14 asks that a result and its
+   * interval carry the same precision. Any laboratory reporting it
+   * differently sets its own under Reporting precision.
    */
-  [['UREA CREATININE RATIO', 'UREA CREAT RATIO'], { '*': 1 }],
+  [['UREA CREATININE RATIO', 'UREA CREAT RATIO'], { '*': 0 }],
   [['CREATININE CLEARANCE', 'CRCL'], { '*': 0 }],
 ];
 

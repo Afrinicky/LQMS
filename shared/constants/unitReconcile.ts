@@ -147,22 +147,35 @@ export function reconcileUnit(options: {
   const fieldUnit = tidy(options.fieldUnit) || null;
   const base = { value: receivedValue, receivedValue, receivedUnit, fieldUnit };
 
-  // The form asks for nothing in particular. Common on a plain text field, and
-  // not an error — but not something to fill silently either.
+  /*
+   * The form asks for nothing in particular. Common on a plain text field, and
+   * not an error — but not something to populate silently either.
+   *
+   * It is still ROUNDED. An unknown unit is a reason to ask somebody; it is
+   * not a reason to write a raw quotient. A dimensionless parameter — a ratio
+   * — has no unit by its nature and so always arrives here, which is how the
+   * urea:creatinine ratio reached a form as 79.9573560768 while its reporting
+   * precision said one decimal place. Precision is keyed on the parameter, and
+   * the parameter is known even when the unit is not.
+   */
   if (!fieldUnit) {
     return {
       ...base, verdict: 'unstated',
+      ...rounded(receivedValue, options.analyte, receivedUnit),
       note: receivedUnit
         ? `This field does not state a unit. The analyser sent ${receivedUnit}; confirm the form expects that before populating.`
         : 'Neither this field nor the transmission states a unit. Confirm before populating.',
     };
   }
 
-  // The analyser said nothing. Filling a stated box from an unstated reading is
-  // the same gamble in the other direction.
+  // The analyser said nothing. Populating a stated box from an unstated
+  // reading is the same gamble in the other direction — and rounded for the
+  // same reason, against the unit the FORM states, since that is the one the
+  // value is about to be written in.
   if (!receivedUnit) {
     return {
       ...base, verdict: 'unstated',
+      ...rounded(receivedValue, options.analyte, fieldUnit),
       note: `This field expects ${fieldUnit}; the transmission carries no unit. Confirm the reading is already in ${fieldUnit}.`,
     };
   }
