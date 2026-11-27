@@ -130,6 +130,12 @@ check('a form adapter can be added', adapter.status === 201 && Boolean(adapterCo
  * through everything below.
  */
 section('Recording the browser');
+/*
+ * This runs against hosts that have been used before, so the register already
+ * holds rows. Taken before this suite's own browser is recorded, so the one
+ * revoked at the end is this suite's and not somebody else's.
+ */
+const KNOWN_DEVICES = ((await j('/result-filler/devices', { token: ADMIN })).json ?? []).map(d => d.id);
 const firstCall = await j('/result-filler/verify', {
   method: 'POST', token: ADMIN, body: { adapterCode, identifiers: { sample: SAMPLE } },
 });
@@ -447,8 +453,23 @@ const buePlaced = Object.fromEntries((bue.json?.assignments ?? []).map(a => [a.f
 check('NA reached SODIUM, K reached POTASSIUM, CL reached CHLORIDE',
   buePlaced['SODIUM'] === 'NA=139' && buePlaced['POTASSIUM'] === 'K=4.2' && buePlaced['CHLORIDE'] === 'CL=101',
   JSON.stringify(buePlaced));
-check('BUN reached UREA and CREA reached CREATININE',
-  buePlaced['UREA'] === 'BUN=4.9' && buePlaced['CREATININE'] === 'CREA=78');
+check('CREA reached CREATININE', buePlaced['CREATININE'] === 'CREA=78', JSON.stringify(buePlaced['CREATININE']));
+/*
+ * BUN is not urea. Urea is the whole molecule at 60.06 g/mol; blood urea
+ * nitrogen is the two nitrogens at 28.01, and the same specimen reads 21.4
+ * mg/dL as urea and 10.0 as BUN. Treating them as one name put a BUN figure
+ * in a urea field and sent a urea:creatinine ratio out at 41.8 where it
+ * should have read 19.5.
+ *
+ * So a BUN reading does not fill a urea field. It is reported as unmatched,
+ * which is what a laboratory needs to see: either the analyser is set to
+ * report urea, or the form is asking for the wrong one.
+ */
+check('BUN did not reach UREA, which is a different analyte',
+  !buePlaced['UREA'], JSON.stringify(buePlaced['UREA']));
+check('and was reported rather than dropped',
+  (bue.json?.unmatched ?? []).some(u => u.code === 'BUN'),
+  JSON.stringify((bue.json?.unmatched ?? []).map(u => u.code)));
 check('CALCIUM was not filled from the ionised one, nor the other way about',
   !buePlaced['CALCIUM'] && !buePlaced['Ionized Calcium']);
 check('glucose had nowhere to go on this form and was reported, not dropped',
@@ -485,8 +506,18 @@ check('and fills once the laboratory has taught it that name',
 const refusedAlias = await j('/result-filler/aliases', { method: 'POST', token: ADMIN, body: { canonical: 'UREA', alias: LOCAL_NAME } });
 check('one name cannot be taught to mean two parameters', refusedAlias.status === 409, `${refusedAlias.status}`);
 
+/*
+ * Teaching the same name for the same parameter a second time is not a
+ * mistake worth refusing: the laboratory asked for a state the system is
+ * already in. It is accepted, and says so. Teaching it for a DIFFERENT
+ * parameter is the refusal above, because that one is a contradiction.
+ */
 const repeatAlias = await j('/result-filler/aliases', { method: 'POST', token: ADMIN, body: { canonical: 'GLUCOSE', alias: LOCAL_NAME } });
-check('nor taught twice', repeatAlias.status === 409, `${repeatAlias.status}`);
+check('teaching the same name for the same parameter again is accepted',
+  repeatAlias.status === 200 || repeatAlias.status === 201, `${repeatAlias.status}`);
+check('and says it was already known',
+  /already/i.test(String(repeatAlias.json?.message ?? repeatAlias.json?.note ?? '')),
+  JSON.stringify(repeatAlias.json));
 
 /* ---- a name the laboratory does NOT use that way ----------------------- */
 /*
@@ -692,7 +723,8 @@ section('Revoking a browser');
  * created there: nothing creates one in advance any more.
  */
 const registered = (await j('/result-filler/devices', { token: ADMIN })).json ?? [];
-const deviceId = registered[registered.length - 1]?.id;
+const deviceId = registered.filter(d => !KNOWN_DEVICES.includes(d.id)).pop()?.id
+  ?? registered[registered.length - 1]?.id;
 await j(`/result-filler/devices/${deviceId}/revoke`, { method: 'POST', token: ADMIN, body: { reason: 'Check' } });
 const afterRevoke = await j('/result-filler/verify', {
   method: 'POST', token: ADMIN, device: DEVICE, body: { adapterCode, identifiers: { sample: SAMPLE } },

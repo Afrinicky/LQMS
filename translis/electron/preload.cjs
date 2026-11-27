@@ -6,7 +6,7 @@
 // api service, which reads `window.sechLims.apiBaseUrl` — so TransLis fills in
 // the same key rather than inventing a second one the shared code would have
 // to learn about.
-const { contextBridge } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 const envUrl = process.env.TRANSLIS_API_URL || '';
 const port = process.env.TRANSLIS_PORT || '4330';
@@ -17,4 +17,28 @@ const apiBaseUrl = (envUrl || `http://127.0.0.1:${port}/api`)
   .replace('://[::]:', '://127.0.0.1:');
 
 contextBridge.exposeInMainWorld('sechLims', { apiBaseUrl });
-contextBridge.exposeInMainWorld('transLis', { apiBaseUrl, product: 'TransLis' });
+/*
+ * The window's own controls. The frame is drawn by the application, so the
+ * three verbs a title bar needs are exposed and nothing else: no file access,
+ * no shell, no arbitrary channel.
+ */
+const windowControls = {
+  minimise: () => ipcRenderer.invoke('translis:window', 'minimise'),
+  maximise: () => ipcRenderer.invoke('translis:window', 'maximise'),
+  close: () => ipcRenderer.invoke('translis:window', 'close'),
+  // What is left of the menu bar, opened from the title bar's one menu button.
+  // The main process owns the entries; the renderer only says where to put it.
+  menu: (at) => ipcRenderer.invoke('translis:menu', {
+    x: Number(at && at.x) || 0,
+    y: Number(at && at.y) || 0,
+  }),
+  onStateChange: (handler) => {
+    const listener = (_event, state) => handler(state);
+    ipcRenderer.on('translis:window-state', listener);
+    return () => ipcRenderer.removeListener('translis:window-state', listener);
+  },
+};
+
+contextBridge.exposeInMainWorld('transLis', {
+  apiBaseUrl, product: 'TransLis', framed: true, window: windowControls,
+});

@@ -166,6 +166,7 @@
   --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px;
 
   --topbar-h: 70px;
+  --titlebar-h: 36px;
   --status-h: 40px;
   --sidebar-w: 274px;
   --sidebar-w-collapsed: 78px;
@@ -342,6 +343,99 @@ p { line-height: 1.55; }
   transition: grid-template-columns 0.22s ease;
 }
 .app-shell.collapsed { grid-template-columns: var(--sidebar-w-collapsed) 1fr; }
+
+/* ---- Window frame (TransLis desktop application) ----------------------
+   The window is frameless, so the title bar below is the window's chrome:
+   the only place to drag it, and the only minimise, maximise and close.
+   Served to a browser there is no window to control, the title bar is not
+   rendered, and .framed is not applied.                                  */
+.app-shell.framed {
+  grid-template-rows: var(--titlebar-h) 1fr;
+}
+.app-shell.framed > .titlebar { grid-column: 1 / -1; }
+.app-shell.framed > .sidebar,
+.app-shell.framed > .main {
+  min-height: calc(100vh - var(--titlebar-h));
+  max-height: calc(100vh - var(--titlebar-h));
+}
+
+.titlebar {
+  display: flex;
+  align-items: stretch;
+  height: var(--titlebar-h);
+  background: var(--rail-bg);
+  border-bottom: 1px solid var(--rail-border);
+  color: var(--rail-text);
+  user-select: none;
+}
+.tb-menu {
+  border-radius: 0;
+  width: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--rail-text);
+  opacity: 0.68;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+.tb-menu:hover { background: rgba(255, 255, 255, 0.1); opacity: 1; }
+.tb-menu:active { background: rgba(255, 255, 255, 0.16); }
+.tb-menu:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -3px; opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .tb-menu { transition: none; }
+}
+.titlebar-drag {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 4px;
+  min-width: 0;
+  -webkit-app-region: drag;
+}
+.titlebar-name {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--rail-text);
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.titlebar-controls {
+  display: flex;
+  align-items: stretch;
+  -webkit-app-region: no-drag;
+}
+.tb-btn {
+  border-radius: 0;
+  width: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--rail-text);
+  opacity: 0.7;
+  cursor: pointer;
+  transition: background-color 0.14s ease, opacity 0.14s ease, color 0.14s ease;
+}
+.tb-btn:hover { background: rgba(255, 255, 255, 0.1); opacity: 1; }
+.tb-btn:active { background: rgba(255, 255, 255, 0.16); }
+.tb-btn:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -3px; opacity: 1; }
+.tb-close:hover { background: #C0392B; color: #FFFFFF; opacity: 1; }
+.tb-close:active { background: #A5281B; color: #FFFFFF; }
+@media (prefers-reduced-motion: reduce) {
+  .tb-btn { transition: none; }
+}
 
 /* ---- Sidebar ---- */
 .sidebar {
@@ -8414,6 +8508,40 @@ button.mw-chip:disabled { cursor: default; opacity: 0.65; }
   border-radius: 6px; padding: 2px 6px; display: inline-block; max-width: 44ch;
   overflow-wrap: anywhere; line-height: 1.6; }
 .mw-right { text-align: right; white-space: nowrap; }
+
+/* The Result Filler's Display settings: a slider, a colour, and a preview of
+   what the bench will actually see at the current values. */
+.mw-range, .mw-colour { display: flex; flex-direction: column; gap: 5px; }
+.mw-range > span, .mw-colour > span { font-size: 12px; font-weight: 600; color: var(--ink); }
+.mw-range input[type=range] { accent-color: var(--accent, #1B3A6B); height: 20px; cursor: pointer; }
+.mw-range small { color: var(--faint); font-size: 10.5px; line-height: 1.5; }
+/* The two colour pickers sit together on one row of the grid: on their own
+   they wrap to a line each, which reads as two unrelated settings. */
+.mw-colours { display: flex; align-items: flex-end; gap: 22px; flex-wrap: wrap; }
+.mw-colours .mw-colour { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin: 0; }
+.mw-colours .mw-colour > span {
+  font-size: 10.5px; font-weight: 650; text-transform: uppercase;
+  letter-spacing: 0.04em; color: var(--faint);
+}
+.mw-colour { flex-direction: row; align-items: center; gap: 9px; }
+.mw-colour input[type=color] { width: 38px; height: 28px; padding: 0; border: 1px solid var(--line);
+  border-radius: 8px; background: none; cursor: pointer; }
+.mw-colour code { font-size: 11px; color: var(--faint); }
+
+/* A small picture of the panel as it will appear on the bench. Named fd-
+   (filler display) and not rf-: .rf-preview is the Result Reports A4 sheet,
+   which is an absolutely positioned 832x1176 iframe. */
+.fd-preview { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+  background: #e6ebf2; padding: 18px; position: relative; min-height: 150px; }
+.fd-preview-page { font-size: 11.5px; color: #475569; line-height: 1.7; max-width: 58%; }
+.fd-preview-panel { position: absolute; right: 18px; top: 18px; width: 236px; border-radius: 14px;
+  overflow: hidden; border: 1px solid rgba(255,255,255,.6); box-shadow: 0 12px 30px rgba(10,22,44,.2); }
+.fd-preview-bar { color: #EAF1FF; font-size: 11.5px; font-weight: 600; padding: 8px 10px; }
+.fd-preview-body { padding: 9px 10px; display: flex; flex-direction: column; gap: 5px; }
+.fd-preview-body div { display: flex; justify-content: space-between; font-size: 11px; color: #16202E; }
+.fd-preview-body em { font-style: normal; color: #475569; }
+.fd-preview-btn { margin: 0 10px 10px; padding: 7px; border-radius: 8px; color: #fff; text-align: center;
+  font-size: 11px; font-weight: 600; }
 .mw-sub.t-warn { color: var(--warning); }
 .mw-sub.t-crit { color: var(--danger); }
 .mw-sub.t-remedy { color: var(--info); }

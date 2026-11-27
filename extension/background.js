@@ -160,6 +160,9 @@ async function adapters({ force = false } = {}) {
       // page scans with nothing to recognise anything BY, and finds no barcode
       // on a page that prints one in bold.
       detection: context.detection || null,
+      // How the panel should look, as an administrator set it. Carried with
+      // the forms because it arrives on the same call and changes as rarely.
+      display: context.display || null,
     };
     return contextCache.adapters;
   })();
@@ -423,13 +426,14 @@ const handlers = {
     // Asked for first, so a page that is waiting on a sign-in can say so
     // instead of reporting that SECHLIMS refused it.
     if (!sessionToken) {
-      return { adapters: [], matched: [], detection: contextCache.detection, signedIn: false, bubbleEnabled };
+      return { adapters: [], matched: [], detection: contextCache.detection, display: contextCache.display, signedIn: false, bubbleEnabled };
     }
     const list = await adapters({ force });
     return {
       adapters: list,
       matched: url ? await adapterFor(url) : [],
       detection: contextCache.detection,
+      display: contextCache.display,
       signedIn: true,
       user: user ? { fullName: user.fullName || user.username || '' } : null,
       bubbleEnabled,
@@ -452,19 +456,41 @@ const handlers = {
     return call('/result-filler/captured', { method: 'POST', body: payload });
   },
 
-  /**
-   * Open the live transmission window.
+  /*
+   * The live transmissions, read through the extension's own signed-in
+   * session.
    *
-   * A separate tab on the host rather than anything drawn in the panel: the
-   * live view already exists, it is where the bench already looks when an
-   * analyser goes quiet, and reaching it from the form saves walking back to
-   * SECHLIMS to find it.
+   * Opening a tab on the host was the obvious thing and the wrong one: the
+   * browser's own session is not the extension's, so the tab landed on a
+   * login page. These two read the same endpoints the live screen reads and
+   * hand them to the panel, which already holds a session.
+   *
+   * Both are READ-ONLY by construction. There is no action here that changes
+   * a link, starts or stops one, or asks an analyser for anything, so nothing
+   * about a transmission can be altered from a result form.
    */
-  async openLive() {
-    const { host } = await settings();
-    if (!host) throw Object.assign(new Error('No SECHLIMS address is set.'), { code: 'no_host' });
-    await chrome.tabs.create({ url: `${host}/analyser-middleware?tab=${encodeURIComponent('Live Monitoring')}` });
-    return { ok: true };
+  async liveLinks() {
+    const rows = await call('/instrument-links');
+    return (Array.isArray(rows) ? rows : rows?.rows ?? []).map(link => ({
+      id: link.id,
+      name: link.name,
+      state: link.state,
+      stateDetail: link.state_detail ?? null,
+      lastMessageAt: link.last_message_at ?? null,
+      messages: link.message_count ?? link.messages_received ?? 0,
+    }));
+  },
+
+  async liveEvents({ linkId, after }) {
+    const feed = await call(`/instrument-links/${Number(linkId)}/events?after=${Number(after) || 0}`);
+    return {
+      link: feed?.link ? { name: feed.link.name, state: feed.link.state, stateDetail: feed.link.state_detail ?? null } : null,
+      running: Boolean(feed?.running),
+      cursor: feed?.cursor ?? 0,
+      events: (feed?.events ?? []).map(event => ({
+        id: event.id, level: event.level, text: event.text, at: event.at ?? null,
+      })),
+    };
   },
 
   async openOptions() {

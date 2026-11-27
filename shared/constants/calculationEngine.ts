@@ -27,7 +27,7 @@
 import { evaluateFormula } from './formulaEngine.js';
 import { activeFormulas, type ClinicalFormula } from './clinicalFormulas.js';
 import { reconcileUnit } from './unitReconcile.js';
-import { formatResult } from './reportingPrecision.js';
+import { decimalsFor, formatResult } from './reportingPrecision.js';
 import { analyteKey } from './formIntelligence.js';
 import { canonicalAnalyte } from './formIntelligence.js';
 import type { PatientContext } from './patientContext.js';
@@ -210,9 +210,21 @@ export function calculate(options: {
     }
 
     const unrounded = String(Number(outcome.value!.toPrecision(12)));
+    /*
+     * A calculated figure is never written out raw.
+     *
+     * A measured reading with no precision rule is left exactly as the
+     * analyser sent it, which is right: that is somebody's measurement. A
+     * CALCULATED one has no such provenance — it is a quotient this system
+     * produced, and 3.87596899224 in a results box is the arithmetic showing
+     * through. Where the table has no rule for it, two places is used.
+     */
+    const written = decimalsFor(formula.name, formula.unit) === null
+      ? Number(unrounded).toFixed(2)
+      : formatResult(unrounded, formula.name, formula.unit);
     results.push({
       ...identity,
-      value: formatResult(unrounded, formula.name, formula.unit),
+      value: written,
       unroundedValue: unrounded,
       inputs,
       expression: formula.expression,

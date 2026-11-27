@@ -46,6 +46,7 @@ import { transmissionById, verifyIdentifier } from '../services/resultFiller/pen
 import {
   checkPattern, currentIdentityRules, saveIdentityRules,
   currentPrecisionOverrides, saveReportingPrecision,
+  currentFillerDisplay, saveFillerDisplay, DEFAULT_FILLER_DISPLAY,
 } from '../services/identityRules.js';
 import { MAX_DECIMALS, decimalsFor } from '../../shared/constants/reportingPrecision.js';
 import { mergePatient, type DemographicInput, type PatientContext } from '../../shared/constants/patientContext.js';
@@ -356,6 +357,9 @@ export function resultFillerRoutes() {
       adapters: rows.map(row => publicAdapter(row, adapterFields(db, row.id))),
       matched: url ? rows.filter(row => urlMatches(row.url_pattern, row.url_match_mode as any, url)).map(row => row.adapter_code) : [],
       mayConfigure: true,
+      // How the panel should look, as an administrator set it. Sent with the
+      // forms because it arrives on the same call and changes as rarely.
+      display: currentFillerDisplay(getDb),
       /*
        * How to read a page, sent rather than built into the extension.
        *
@@ -735,28 +739,58 @@ export function resultFillerRoutes() {
      How many decimal places each parameter is written to. The built-in
      convention applies unless the laboratory overrides it.
      ======================================================================== */
+  /* ==========================================================================
+     Display
+     --------------------------------------------------------------------------
+     How the Result Filler's panel looks on a bench computer. Set here and
+     nowhere else: the panel fills results and is not a settings screen.
+     ======================================================================== */
+  router.get('/display', requirePermission(F, 'view'), (_req, res) => {
+    res.json({ display: currentFillerDisplay(getDb), defaults: DEFAULT_FILLER_DISPLAY });
+  });
+
+  router.put('/display', requirePermission(F, 'edit'), (req, res) => {
+    try { res.json({ display: saveFillerDisplay(getDb, (req.body ?? {}) as any) }); }
+    catch (error) { res.status(400).json({ error: (error as Error).message }); }
+  });
+
   router.get('/reporting-precision', requirePermission(F, 'view'), (_req, res) => {
     /*
      * The parameters this laboratory has actually received, each with the
      * precision that would be applied, so an administrator sees the effect
      * rather than a table of rules in the abstract.
      */
-    let seen: Array<{ analyte: string; unit: string | null; decimals: number | null }> = [];
+    type Row = { analyte: string; unit: string | null; decimals: number | null; kind: 'measured' | 'calculated' };
+    const index = new Map<string, Row>();
+    const put = (analyte: string, unit: string | null, kind: Row['kind']) => {
+      const name = String(analyte ?? '').trim();
+      if (!name) return;
+      const key = `${name.toUpperCase()}|${(unit ?? '').toUpperCase()}`;
+      if (!index.has(key)) index.set(key, { analyte: name, unit, decimals: decimalsFor(name, unit), kind });
+    };
+
+    /*
+     * Everything a laboratory could want to set the precision of: what the
+     * analysers have actually sent, and what this system works out itself.
+     * A calculated parameter was missing from this list, so the one place its
+     * decimals could be changed did not offer it.
+     */
     try {
       const rows = getDb().prepare(`SELECT parsed_values FROM instrument_messages
           WHERE COALESCE(parsed_values, '') != '' ORDER BY id DESC LIMIT 200`).all() as any[];
-      const index = new Map<string, { analyte: string; unit: string | null; decimals: number | null }>();
       for (const row of rows) {
         for (const value of json<any[]>(row.parsed_values, [])) {
-          const analyte = String(value?.analyte ?? value?.code ?? '').trim();
-          if (!analyte) continue;
-          const unit = value?.unit ? String(value.unit) : null;
-          const key = `${analyte}|${unit ?? ''}`;
-          if (!index.has(key)) index.set(key, { analyte, unit, decimals: decimalsFor(analyte, unit) });
+          put(String(value?.analyte ?? value?.code ?? ''), value?.unit ? String(value.unit) : null, 'measured');
         }
       }
-      seen = [...index.values()].sort((a, b) => a.analyte.localeCompare(b.analyte)).slice(0, 120);
-    } catch { seen = []; }
+    } catch { /* the calculated ones below still list */ }
+    try {
+      for (const formula of allFormulas()) put(formula.name, formula.unit, 'calculated');
+    } catch { /* the measured ones above still list */ }
+
+    const seen = [...index.values()]
+      .sort((a, b) => (a.kind === b.kind ? a.analyte.localeCompare(b.analyte) : a.kind === 'calculated' ? -1 : 1))
+      .slice(0, 200);
     res.json({ overrides: currentPrecisionOverrides(), maxDecimals: MAX_DECIMALS, parameters: seen });
   });
 
@@ -1042,10 +1076,27 @@ export function resultFillerRoutes() {
     // everywhere-alias would be allowed through.
     const known = canonicalAnalyte(alias) ?? aliasIndex(db, null).get(analyteKey(alias)) ?? null;
     if (known) {
+      /*
+       * Already understood as the SAME parameter is not a failure.
+       *
+       * Somebody whose analyser sends a name nothing recognises reaches for
+       * this screen and types the parameter they can see on the form, which
+       * is a name the dictionary already knows. Refusing that reads as "it
+       * would not save" and leaves them no better off. The honest answer is
+       * that there is nothing to add, and that what needs teaching is the
+       * word the ANALYSER used, not the word the form uses.
+       */
+      if (analyteKey(known) === analyteKey(canonical)) {
+        return res.status(200).json({
+          alreadyUnderstood: true,
+          canonical: known,
+          note: `“${alias}” is already understood as ${known}, so nothing needed adding. `
+            + 'If a result is still not reaching its box, add the name the ANALYSER sends '
+            + 'rather than the one printed on the form; the live transmission shows what it sent.',
+        });
+      }
       return res.status(409).json({
-        error: known === canonical
-          ? `“${alias}” is already understood as ${known}.`
-          : `“${alias}” already means ${known}. Two parameters cannot share a name.`,
+        error: `“${alias}” already means ${known}. Two parameters cannot share a name.`,
       });
     }
     try {

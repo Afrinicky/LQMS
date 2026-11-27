@@ -12,7 +12,7 @@
  * be the reason a night's results went nowhere. The application lives in the
  * tray and the host keeps listening until the computer is shut down.
  */
-import { app, BrowserWindow, Menu, Tray, dialog, nativeImage, shell } from 'electron';
+import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -84,6 +84,60 @@ async function startHost(): Promise<string> {
   throw new Error(`No free port between ${wanted} and ${wanted + 4}.`);
 }
 
+/*
+ * No menu bar.
+ *
+ * File, Edit, View, Window and Help are Electron's defaults, and none of them
+ * do anything TransLis needs: there is no file to open and no document to
+ * edit. Removing the menu is what makes the window frameless rather than
+ * frameless-with-a-menu-bar-on-top, and the few entries worth keeping — zoom,
+ * reload, developer tools — stay on their keyboard shortcuts.
+ */
+Menu.setApplicationMenu(null);
+
+/*
+ * The window's own controls, driven from the title bar the application draws.
+ * Nothing else is exposed: these three verbs and the state of the one that
+ * toggles. Registered once — createWindow runs again after the window has been
+ * closed, and ipcMain.handle refuses a second handler for the same channel.
+ */
+ipcMain.handle('translis:window', (_event, action: string) => {
+  if (!window) return { maximized: false };
+  if (action === 'minimise') window.minimize();
+  else if (action === 'maximise') { window.isMaximized() ? window.unmaximize() : window.maximize(); }
+  else if (action === 'close') window.close();
+  return { maximized: window.isMaximized() };
+});
+
+/*
+ * What is left of the menu bar, behind one button on the title bar. The
+ * entries are those of Electron's defaults that TransLis has any use for:
+ * the view controls and the two support entries. File, Edit and Window are
+ * not among them.
+ */
+ipcMain.handle('translis:menu', (_event, at: { x?: number; y?: number } | undefined) => {
+  if (!window) return null;
+  const host = window;
+  const menu = Menu.buildFromTemplate([
+    { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => host.webContents.reload() },
+    { type: 'separator' },
+    { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', role: 'zoomIn' },
+    { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', role: 'zoomOut' },
+    { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', role: 'resetZoom' },
+    { type: 'separator' },
+    { label: 'Full Screen', accelerator: process.platform === 'darwin' ? 'Ctrl+Cmd+F' : 'F11', role: 'togglefullscreen' },
+    { label: 'Developer Tools', accelerator: process.platform === 'darwin' ? 'Alt+Cmd+I' : 'Ctrl+Shift+I', click: () => host.webContents.toggleDevTools() },
+    { type: 'separator' },
+    { label: 'Quit TransLis', accelerator: process.platform === 'darwin' ? 'Cmd+Q' : 'Ctrl+Q', click: () => { quitting = true; app.quit(); } },
+  ]);
+  menu.popup({
+    window: host,
+    x: typeof at?.x === 'number' ? Math.round(at.x) : undefined,
+    y: typeof at?.y === 'number' ? Math.round(at.y) : undefined,
+  });
+  return null;
+});
+
 function createWindow() {
   window = new BrowserWindow({
     width: 1400,
@@ -92,12 +146,26 @@ function createWindow() {
     minHeight: 680,
     show: false,
     title: 'TransLis',
+    /*
+     * Frameless, with the window's own controls drawn by the application so
+     * they match it. `titleBarStyle: 'hidden'` keeps the system's traffic
+     * lights on macOS, where removing them is not done; Windows and Linux get
+     * nothing and the application supplies its own.
+     */
+    frame: false,
+    titleBarStyle: process.platform === 'darwin' ? 'hidden' : 'default',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 14 } : undefined,
+    backgroundColor: '#0F1724',
     webPreferences: {
       preload: path.join(here, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
+
+  const tellRenderer = () => window?.webContents.send('translis:window-state', { maximized: window?.isMaximized() });
+  window.on('maximize', tellRenderer);
+  window.on('unmaximize', tellRenderer);
 
   /*
    * Opened at login, TransLis stays in the tray. Started by a person, it

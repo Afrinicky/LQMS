@@ -95,7 +95,20 @@ const ANALYTES: Array<[string[], ByUnit]> = [
   [['RBC', 'ERYTHROCYTES'], { '*': 2 }],
 
   [['EGFR', 'ESTIMATED GFR', 'GFR'], { '*': 0 }],
-  [['UREA CREATININE RATIO', 'UREA CREAT RATIO'], { '*': 0 }],
+  /*
+   * The ratios. A ratio has no unit, so nothing about the unit can decide how
+   * it is written, and without an entry here these two came out as the raw
+   * quotient: 3.87596899224 in a results box.
+   */
+  [['CHOLESTEROL HDL RATIO', 'CHOL HDL RATIO', 'TC HDL RATIO'], { '*': 1 }],
+  [['BUN CREATININE RATIO', 'BUN CR RATIO'], { '*': 1 }],
+  /*
+   * A ratio to one decimal place. A whole number loses a tenth of a range
+   * that commonly runs from about 40 to 100, and the figure costs nothing to
+   * carry. Any laboratory reporting it differently sets its own under
+   * Reporting precision.
+   */
+  [['UREA CREATININE RATIO', 'UREA CREAT RATIO'], { '*': 1 }],
   [['CREATININE CLEARANCE', 'CRCL'], { '*': 0 }],
 ];
 

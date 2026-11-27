@@ -52,6 +52,15 @@ if (!setup.json?.setupComplete) {
 const TOKEN = (await j('/auth/login', { method: 'POST', body: { username: 'admin', password: PW } })).json.token;
 const devices = async () => (await j('/result-filler/devices', { token: TOKEN })).json ?? [];
 
+/*
+ * The register is a real table on a real host, and this check is run against
+ * hosts that have been used before. What matters is how many rows THIS run
+ * adds, so everything below counts from a baseline taken here rather than
+ * asserting the register's absolute contents.
+ */
+const BEFORE = (await devices()).map(d => d.id);
+const added = async () => (await devices()).filter(d => !BEFORE.includes(d.id));
+
 console.log('\nInstall, sign in, fill');
 console.log('----------------------');
 const first = await j('/result-filler/context', { token: TOKEN });
@@ -61,11 +70,12 @@ const token = first.issued;
 
 const again = await j('/result-filler/context', { token: TOKEN, device: token });
 check('presenting it, no second token is issued', again.status === 200 && !again.issued);
-const list = await devices();
+const list = await added();
 check('the browser is on the register once', list.length === 1, JSON.stringify(list.map(d => d.label)));
 check('named from what the browser called itself', /chrome/i.test(String(list[0]?.label)), String(list[0]?.label));
 await j('/result-filler/context', { token: TOKEN, device: token });
-check('and using it repeatedly adds no more rows', (await devices()).length === 1);
+check('and using it repeatedly adds no more rows', (await added()).length === 1,
+  JSON.stringify((await added()).map(d => d.label)));
 
 console.log('\nThere is nothing left to enrol');
 console.log('------------------------------');
@@ -79,7 +89,8 @@ console.log('\nThe account is the control');
 console.log('--------------------------');
 const anonymous = await j('/result-filler/context');
 check('an unauthenticated request is refused', anonymous.status === 401, String(anonymous.status));
-check('and records no browser', (await devices()).length === 1);
+check('and records no browser', (await added()).length === 1,
+  JSON.stringify((await added()).map(d => d.label)));
 const anonymousTeach = await j('/result-filler/captured', { method: 'POST', body: { name: 'X', url: 'http://x/y' } });
 check('so is an unauthenticated attempt to teach a form', anonymousTeach.status === 401, String(anonymousTeach.status));
 
@@ -112,12 +123,12 @@ const freshTeach = await j('/result-filler/captured', { method: 'POST', token: T
 } });
 check('teaching works from a browser with no token at all',
   freshTeach.status === 200 || freshTeach.status === 201, String(freshTeach.status));
-check('and that browser is recorded too', (await devices()).length === 2,
-  JSON.stringify((await devices()).map(d => d.label)));
+check('and that browser is recorded too', (await added()).length === 2,
+  JSON.stringify((await added()).map(d => d.label)));
 
 console.log('\nRevoking still stops a browser');
 console.log('------------------------------');
-const mine = (await devices()).find(d => /chrome/i.test(String(d.label)));
+const mine = (await added()).find(d => /chrome/i.test(String(d.label)));
 await j(`/result-filler/devices/${mine.id}/revoke`, { method: 'POST', token: TOKEN, body: {} });
 const blocked = await j('/result-filler/context', { token: TOKEN, device: token });
 check('a revoked browser is refused even with a valid sign-in', blocked.status === 403, String(blocked.status));
@@ -126,8 +137,8 @@ check('and is told why', /revoked/i.test(String(blocked.json?.error)), String(bl
  * The important half: a revoked browser must not simply be recorded again
  * under a new name on its next request, which would make revoking useless.
  */
-check('it is not quietly re-recorded as a new browser', (await devices()).length === 2,
-  JSON.stringify((await devices()).map(d => [d.label, d.state])));
+check('it is not quietly re-recorded as a new browser', (await added()).length === 2,
+  JSON.stringify((await added()).map(d => [d.label, d.state])));
 check('and the other browser still works',
   (await j('/result-filler/context', { token: TOKEN, agent: 'Firefox/121' })).status === 200);
 

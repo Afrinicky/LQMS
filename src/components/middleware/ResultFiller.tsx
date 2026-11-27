@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import {
   Download, Loader2, MonitorSmartphone, Plus, RefreshCw, Trash2,
 } from 'lucide-react';
@@ -27,7 +27,7 @@ import { PRODUCT } from '../../constants/product';
 // Parameter names moved to Parameter Mappings, where the names a form uses sit
 // beside the names an analyser sends. The register and the behaviour are
 // unchanged; only where it is edited moved.
-const TABS = ['Install', 'Browsers', 'Forms', 'Field mappings', 'Activity'] as const;
+const TABS = ['Install', 'Browsers', 'Forms', 'Field mappings', 'Display', 'Activity'] as const;
 type Tab = (typeof TABS)[number];
 
 /**
@@ -148,6 +148,7 @@ export default function ResultFiller({ onError, onNotice }: SectionProps) {
       {tab === 'Browsers' && <Browsers devices={devices} {...shared} />}
       {tab === 'Forms' && <Forms adapters={adapters} {...shared} />}
       {tab === 'Field mappings' && <Mappings adapters={adapters} {...shared} />}
+      {tab === 'Display' && <Display {...shared} />}
       {tab === 'Activity' && <Activity adapters={adapters} {...shared} />}
     </>
   );
@@ -359,7 +360,6 @@ function Forms({ adapters, reference, mayEdit, mayRemove, busy, setBusy, onError
     <>
       <IdentifierFormats {...{ onError, onNotice, mayEdit }} />
       <ReportingPrecision {...{ onError, onNotice, mayEdit }} />
-      <CalculatedParameters {...{ onError, onNotice, mayEdit, mayRemove }} />
 
       <Panel
         title="Result-entry forms"
@@ -754,7 +754,23 @@ function IdentifierFormats({ onError, onNotice, mayEdit }: {
 interface PrecisionPayload {
   overrides: Record<string, number>;
   maxDecimals: number;
-  parameters: Array<{ analyte: string; unit: string | null; decimals: number | null }>;
+  parameters: Array<{ analyte: string; unit: string | null; decimals: number | null; kind?: 'measured' | 'calculated' }>;
+}
+
+/* ===========================================================================
+   DISPLAY
+   ---------------------------------------------------------------------------
+   How the Result Filler's panel looks on the bench: transparency, colour,
+   type. The panel reads what is set here and offers none of it itself — it is
+   an operational surface, and a person filling a form should not be deciding
+   about fonts.
+   ========================================================================= */
+function Display({ onError, onNotice, mayEdit }: {
+  onError: (message: string | null) => void;
+  onNotice: (message: string | null) => void;
+  mayEdit: boolean;
+}) {
+  return <FillerDisplay {...{ onError, onNotice, mayEdit }} />;
 }
 
 function ReportingPrecision({ onError, onNotice, mayEdit }: {
@@ -764,6 +780,7 @@ function ReportingPrecision({ onError, onNotice, mayEdit }: {
 }) {
   const [payload, setPayload] = useState<PrecisionPayload | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [extra, setExtra] = useState({ analyte: '', unit: '', decimals: '' });
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -811,7 +828,7 @@ function ReportingPrecision({ onError, onNotice, mayEdit }: {
       {!payload.parameters.length ? <Note>No transmission has arrived yet, so there is nothing to set.</Note> : (
         <table className="data-table mw-table">
           <thead>
-            <tr><th>Parameter</th><th>Unit</th><th>Decimal places</th><th>Override</th></tr>
+            <tr><th>Parameter</th><th>Unit</th><th>Source</th><th>Decimal places</th><th>Override</th></tr>
           </thead>
           <tbody>
             {payload.parameters.map(row => {
@@ -821,6 +838,7 @@ function ReportingPrecision({ onError, onNotice, mayEdit }: {
                 <tr key={key}>
                   <td>{row.analyte}</td>
                   <td>{row.unit ?? '—'}</td>
+                  <td>{row.kind === 'calculated' ? 'Calculated' : 'Measured'}</td>
                   <td>{row.decimals === null ? 'as received' : row.decimals}</td>
                   <td>
                     <input
@@ -848,175 +866,173 @@ function ReportingPrecision({ onError, onNotice, mayEdit }: {
         The analyser's own figure is kept on the record unchanged; this is only how a result is written into a form.
         A reading that would round away to zero keeps enough places to remain a number.
       </Note>
+      {mayEdit && (
+        <div className="mw-inset mw-grid">
+          <Field
+            label="A parameter not listed above"
+            value={extra.analyte}
+            onValue={value => setExtra(current => ({ ...current, analyte: value }))}
+            placeholder="Parameter name"
+            hint="For a parameter no transmission has carried yet."
+          />
+          <Field
+            label="Unit"
+            value={extra.unit}
+            onValue={value => setExtra(current => ({ ...current, unit: value }))}
+            placeholder="Leave empty to apply to every unit"
+          />
+          <Field
+            label="Decimal places"
+            value={extra.decimals}
+            onValue={value => setExtra(current => ({ ...current, decimals: value }))}
+            type="number"
+          />
+          <div className="mw-actions">
+            <button
+              className="btn"
+              disabled={busy || !extra.analyte.trim() || extra.decimals === ''}
+              onClick={() => {
+                const key = `${extra.analyte.trim().toUpperCase()}${extra.unit.trim() ? `|${extra.unit.trim().toUpperCase()}` : ''}`;
+                setDraft(current => ({ ...current, [key]: extra.decimals }));
+                setExtra({ analyte: '', unit: '', decimals: '' });
+              }}
+            >Add</button>
+          </div>
+        </div>
+      )}
     </Panel>
   );
 }
 
-
 /* ============================================================================
-   Calculated parameters
+   Display
    ----------------------------------------------------------------------------
-   The formulae for parameters no analyser measures. Each input declares the
-   unit its equation was written for, so whatever unit a machine reports in,
-   the equation is fed the number it expects — one equation serves every
-   analyser in the laboratory.
+   How the Result Filler's panel looks on a bench computer. Set here and
+   nowhere else: the panel is where a result is filled, and a slider sitting
+   under its Confirm button is one mis-click away from a wrong entry.
    ========================================================================= */
-interface FormulaRow {
-  key: string;
-  name: string;
-  aliases: string[];
-  unit: string | null;
-  inputs: Array<{ name: string; analyte: string; unit: string | null }>;
-  needs: string[];
-  expression: string;
-  validWhen?: string | null;
-  invalidNote?: string | null;
-  group?: string | null;
-  active: boolean;
-  source: string;
-  builtIn: boolean;
+interface Display {
+  surfaceOpacity: number;
+  blur: number;
+  headerColour: string;
+  accent: string;
+  fontScale: number;
+  fontFamily: string;
 }
 
-const BLANK_FORMULA: FormulaRow = {
-  key: '', name: '', aliases: [], unit: '', inputs: [], needs: [],
-  expression: '', validWhen: '', invalidNote: '', group: '', active: true, source: '', builtIn: false,
-};
-
-function CalculatedParameters({ onError, onNotice, mayEdit, mayRemove }: {
+function FillerDisplay({ onError, onNotice, mayEdit }: {
   onError: (message: string | null) => void;
   onNotice: (message: string) => void;
   mayEdit: boolean;
-  mayRemove: boolean;
 }) {
-  const [rows, setRows] = useState<FormulaRow[] | null>(null);
-  const [editing, setEditing] = useState<FormulaRow | null>(null);
+  const [saved, setSaved] = useState<Display | null>(null);
+  const [defaults, setDefaults] = useState<Display | null>(null);
+  const [draft, setDraft] = useState<Display | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    try { setRows((await api<{ formulas: FormulaRow[] }>('/result-filler/formulas')).formulas); }
-    catch { /* the panel simply does not appear */ }
+  useEffect(() => {
+    void (async () => {
+      try {
+        const data = await api<{ display: Display; defaults: Display }>('/result-filler/display');
+        setSaved(data.display); setDefaults(data.defaults); setDraft({ ...data.display });
+      } catch { /* the panel simply does not appear */ }
+    })();
   }, []);
-  useEffect(() => { void load(); }, [load]);
 
-  if (!rows) return null;
+  if (!draft || !defaults) return null;
+  const set = (patch: Partial<Display>) => setDraft(current => ({ ...current!, ...patch }));
+  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
 
-  async function act(run: () => Promise<unknown>, note: string) {
+  async function save() {
     setBusy(true); onError(null);
-    try { await run(); onNotice(note); await load(); setEditing(null); }
-    catch (e) { onError(errorText(e)); }
+    try {
+      const data = await api<{ display: Display }>('/result-filler/display', { method: 'PUT', body: JSON.stringify(draft) });
+      setSaved(data.display); setDraft({ ...data.display });
+      onNotice('Display settings saved. Every panel reads them on its next check.');
+    } catch (e) { onError(errorText(e)); }
     finally { setBusy(false); }
   }
 
-  const set = (patch: Partial<FormulaRow>) => setEditing(current => (current ? { ...current, ...patch } : current));
+  /* What the bench will actually see, at the settings now on screen. */
+  const preview: CSSProperties = {
+    background: `rgba(255,255,255,${draft.surfaceOpacity})`,
+    backdropFilter: `blur(${draft.blur}px) saturate(150%)`,
+    fontFamily: draft.fontFamily || undefined,
+    fontSize: `${13 * draft.fontScale}px`,
+  };
 
   return (
-    <>
-      <Panel
-        title="Calculated parameters"
-        subtitle="Parameters worked out from results and patient details rather than measured. Each fills its box alongside the measured results."
-        actions={mayEdit && <button className="btn" onClick={() => setEditing({ ...BLANK_FORMULA })}><Plus size={13} /> Add a formula</button>}
-      >
-        {!rows.length ? <Note>No formula is configured.</Note> : (
-          <table className="data-table mw-table">
-            <thead>
-              <tr><th>Parameter</th><th>Formula</th><th>Needs</th><th>Unit</th><th>State</th><th /></tr>
-            </thead>
-            <tbody>
-              {rows.map(row => (
-                <tr key={row.key}>
-                  <td>
-                    <strong>{row.name}</strong>
-                    {row.group && <div className="mw-sub">One of several for {row.group.replace(/_/g, ' ')}</div>}
-                  </td>
-                  <td><code className="mw-code">{row.expression}</code></td>
-                  <td>{row.needs.length ? row.needs.join(', ') : '—'}</td>
-                  <td>{row.unit || '—'}</td>
-                  <td>{row.active ? 'Active' : 'Disabled'}</td>
-                  <td className="mw-right">
-                    {mayEdit && (
-                      <button className="btn ghost" disabled={busy} onClick={() => setEditing(row)}>Edit</button>
-                    )}
-                    {mayEdit && (
-                      <button
-                        className="btn ghost"
-                        disabled={busy}
-                        onClick={() => void act(
-                          () => api(`/result-filler/formulas/${row.key}`, { method: 'PUT', body: JSON.stringify({ ...row, active: !row.active }) }),
-                          `${row.name} ${row.active ? 'disabled' : 'enabled'}.`)}
-                      >{row.active ? 'Disable' : 'Enable'}</button>
-                    )}
-                    {mayRemove && !row.builtIn && (
-                      <button
-                        className="btn ghost"
-                        disabled={busy}
-                        onClick={() => void act(() => api(`/result-filler/formulas/${row.key}`, { method: 'DELETE' }), `${row.name} removed.`)}
-                      >Remove</button>
-                    )}
-                    {mayEdit && row.builtIn && (
-                      <button
-                        className="btn ghost"
-                        disabled={busy}
-                        onClick={() => void act(() => api(`/result-filler/formulas/${row.key}/restore`, { method: 'POST' }), `${row.name} restored.`)}
-                      >Restore</button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </Panel>
-
-      {editing && (
-        <Panel
-          title={editing.key ? `Edit ${editing.name}` : 'New formula'}
-          subtitle="Each input names a parameter and the unit the equation expects. The reading is converted to that unit before the equation sees it."
-        >
-          <div className="mw-grid">
-            <Field label="Parameter name" value={editing.name} onValue={value => set({ name: value })}
-              hint="What a result field for it is called, for instance eGFR." />
-            <Field label="Unit" value={editing.unit ?? ''} onValue={value => set({ unit: value })}
-              hint="The unit the equation produces. Leave empty for a ratio." />
-            <Field label="Other names on forms" value={editing.aliases.join(', ')}
-              onValue={value => set({ aliases: value.split(',').map(a => a.trim()).filter(Boolean) })}
-              hint="Comma separated, for forms that label the box differently." wide />
-            <Field label="Formula" value={editing.expression} onValue={value => set({ expression: value })}
-              hint="Arithmetic over the input names, plus age, female and male. For instance: urea / creatinine" wide />
-            <Field label="Inputs" value={editing.inputs.map(i => `${i.name}=${i.analyte}${i.unit ? ` in ${i.unit}` : ''}`).join('; ')}
-              onValue={value => set({
-                inputs: value.split(';').map(part => {
-                  const [left, right = ''] = part.split('=');
-                  const [analyte, unit] = right.split(/\s+in\s+/);
-                  return { name: (left || '').trim(), analyte: (analyte || '').trim(), unit: (unit || '').trim() || null };
-                }).filter(input => input.name && input.analyte),
-              })}
-              hint="Semicolon separated, as name=Parameter in unit. For instance: urea=Urea in mmol/L; creatinine=Creatinine in mmol/L" wide />
-            <Field label="Patient details needed" value={editing.needs.join(', ')}
-              onValue={value => set({ needs: value.split(',').map(n => n.trim()).filter(Boolean) })}
-              hint="Comma separated: age, sex, weight, height. Leave empty where the equation needs none." />
-            <Field label="Only when" value={editing.validWhen ?? ''} onValue={value => set({ validWhen: value })}
-              hint="A condition that must hold, for instance age >= 18. Leave empty to apply always." />
-            <Field label="Why not reported" value={editing.invalidNote ?? ''} onValue={value => set({ invalidNote: value })}
-              hint="Shown when the condition does not hold." wide />
-            <Field label="Group" value={editing.group ?? ''} onValue={value => set({ group: value })}
-              hint="Formulae sharing a group report the same parameter; only one is active at a time." />
-            <Field label="Source" value={editing.source} onValue={value => set({ source: value })}
-              hint="Where the equation comes from. Kept with every result it produces." wide />
-          </div>
-          <div className="pr-btns">
-            <button className="btn ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
-            <button
-              className="btn"
-              disabled={busy || !editing.name.trim() || !editing.expression.trim()}
-              onClick={() => void act(
-                () => (editing.key
-                  ? api(`/result-filler/formulas/${editing.key}`, { method: 'PUT', body: JSON.stringify(editing) })
-                  : api('/result-filler/formulas', { method: 'POST', body: JSON.stringify(editing) })),
-                `${editing.name} saved.`)}
-            >Save</button>
-          </div>
-        </Panel>
+    <Panel
+      title="Display"
+      subtitle="How the Result Filler's panel looks on a bench computer. The panel itself carries no settings."
+      actions={mayEdit && (
+        <>
+          <button className="btn ghost" disabled={busy} onClick={() => setDraft({ ...defaults })}>Restore defaults</button>
+          <button className="btn" disabled={!dirty || busy} onClick={() => void save()}>Save</button>
+        </>
       )}
-    </>
+    >
+      <div className="mw-grid">
+        <label className="mw-range">
+          <span>Surface opacity · {Math.round(draft.surfaceOpacity * 100)}%</span>
+          <input
+            type="range" min={0.55} max={1} step={0.01} value={draft.surfaceOpacity} disabled={!mayEdit}
+            onChange={event => set({ surfaceOpacity: Number(event.target.value) })}
+          />
+          <small>Below 55% the page behind competes with the result values, so it stops there.</small>
+        </label>
+        <label className="mw-range">
+          <span>Background blur · {draft.blur}px</span>
+          <input
+            type="range" min={0} max={40} step={1} value={draft.blur} disabled={!mayEdit}
+            onChange={event => set({ blur: Number(event.target.value) })}
+          />
+          <small>What separates the panel from the page beneath it.</small>
+        </label>
+        <label className="mw-range">
+          <span>Text size · {Math.round(draft.fontScale * 100)}%</span>
+          <input
+            type="range" min={0.85} max={1.3} step={0.05} value={draft.fontScale} disabled={!mayEdit}
+            onChange={event => set({ fontScale: Number(event.target.value) })}
+          />
+          <small>For a bench screen read at arm's length.</small>
+        </label>
+        <div className="mw-colours">
+          <label className="mw-colour">
+            <span>Title bar</span>
+            <input type="color" value={draft.headerColour} disabled={!mayEdit}
+              onChange={event => set({ headerColour: event.target.value })} />
+            <code>{draft.headerColour}</code>
+          </label>
+          <label className="mw-colour">
+            <span>Buttons</span>
+            <input type="color" value={draft.accent} disabled={!mayEdit}
+              onChange={event => set({ accent: event.target.value })} />
+            <code>{draft.accent}</code>
+          </label>
+        </div>
+        <Field
+          label="Typeface"
+          value={draft.fontFamily}
+          onValue={value => set({ fontFamily: value })}
+          placeholder="The computer's own interface font"
+          hint="A font the bench computer does not have falls back to its own, so an unknown name costs nothing."
+          disabled={!mayEdit}
+          wide
+        />
+      </div>
+
+      <div className="fd-preview">
+        <div className="fd-preview-page">Result entry page behind the panel</div>
+        <div className="fd-preview-panel" style={preview}>
+          <div className="fd-preview-bar" style={{ background: draft.headerColour }}>Result Filler</div>
+          <div className="fd-preview-body">
+            <div><b>Urea</b><em>5.6 mmol/L</em></div>
+            <div><b>Creatinine</b><em>72 umol/L</em></div>
+          </div>
+          <div className="fd-preview-btn" style={{ background: draft.accent }}>Confirm and populate results</div>
+        </div>
+      </div>
+    </Panel>
   );
 }
