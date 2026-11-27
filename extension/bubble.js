@@ -1350,6 +1350,11 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     draggable(elements.fab);
     draggable(elements.header);
     restorePosition();
+    /*
+     * The appearance, now that there is something to apply it to. The
+     * settings arrive with the forms, on a call made before this ran.
+     */
+    applyDisplay(null);
   }
 
   function unmount() {
@@ -1544,19 +1549,52 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
   const SHEET_MIN = 0.55;
   const SHEET_MAX = 1;
 
+  /*
+   * How the panel looks, as an administrator set it under Display.
+   *
+   * Kept here as well as applied, for two reasons. The settings arrive with
+   * the forms, on a call made BEFORE the panel is built, so there was nothing
+   * to apply them to and they were silently dropped — which is why nothing an
+   * administrator set ever showed on a bench. And the panel is rebuilt
+   * whenever the bubble is remounted, so the last known settings have to be
+   * reapplied rather than re-fetched.
+   */
+  let currentDisplay = null;
+
   function applyDisplay(display) {
-    if (!display || !elements.panelEl) return;
-    const panel = elements.panelEl;
-    const sheet = Math.min(SHEET_MAX, Math.max(SHEET_MIN, Number(display.surfaceOpacity) || 0.82));
-    panel.style.setProperty('--sheet', String(sheet));
-    panel.style.setProperty('--blur', `${Math.min(40, Math.max(0, Number(display.blur) ?? 22))}px`);
-    if (display.accent) panel.style.setProperty('--accent', String(display.accent));
-    if (display.headerColour) panel.style.setProperty('--header', String(display.headerColour));
-    if (display.fontScale) {
-      const scale = Math.min(1.3, Math.max(0.85, Number(display.fontScale) || 1));
-      panel.style.setProperty('--scale', String(scale));
+    if (display) currentDisplay = display;
+    const settings = currentDisplay;
+    /*
+     * Set on the WRAP, not the panel.
+     *
+     * --font is read by .wrap, which is the panel's ancestor; set on the
+     * panel it could never reach the rule that uses it, so the typeface
+     * setting did nothing at all. Custom properties inherit downward, so the
+     * wrap serves every rule that reads one.
+     */
+    const target = elements.wrap;
+    if (!settings || !target) return;
+
+    /*
+     * A number, or the default. `Number(x) ?? fallback` does NOT do this:
+     * Number(undefined) is NaN, and ?? only catches null and undefined, so an
+     * unset blur produced blur(NaNpx) — which a browser discards, taking the
+     * glass with it.
+     */
+    const number = (value, fallback) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
+
+    const sheet = Math.min(SHEET_MAX, Math.max(SHEET_MIN, number(settings.surfaceOpacity, 0.82)));
+    target.style.setProperty('--sheet', String(sheet));
+    target.style.setProperty('--blur', `${Math.min(40, Math.max(0, number(settings.blur, 22)))}px`);
+    if (settings.accent) target.style.setProperty('--accent', String(settings.accent));
+    if (settings.headerColour) target.style.setProperty('--header', String(settings.headerColour));
+    const scale = Math.min(1.3, Math.max(0.85, number(settings.fontScale, 1)));
+    target.style.setProperty('--scale', String(scale));
+    if (settings.fontFamily) {
+      target.style.setProperty('--font', `${settings.fontFamily}, "Segoe UI", system-ui, sans-serif`);
+    } else {
+      target.style.removeProperty('--font');
     }
-    if (display.fontFamily) panel.style.setProperty('--font', String(display.fontFamily));
   }
 
   /* ==========================================================================
