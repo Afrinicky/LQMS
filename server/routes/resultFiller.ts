@@ -45,6 +45,7 @@ import {
   currentPrecisionOverrides, saveReportingPrecision,
 } from '../services/identityRules.js';
 import { MAX_DECIMALS, decimalsFor } from '../../shared/constants/reportingPrecision.js';
+import { mergePatient, type DemographicInput, type PatientContext } from '../../shared/constants/patientContext.js';
 import {
   DEFAULT_IDENTITY_RULES, IDENTITY_RULE_HINTS, IDENTITY_RULE_LABELS,
 } from '../../shared/constants/identity.js';
@@ -106,6 +107,50 @@ function recentIdentifiers(db: any): string[] {
         WHERE COALESCE(sample_id, '') != '' ORDER BY id DESC LIMIT 60`).all() as any[];
     return rows.map(row => String(row.sample_id)).filter(Boolean);
   } catch { return []; }
+}
+
+/**
+ * What the result page says about the patient, as the extension read it.
+ *
+ * Trimmed to the fields that matter and to a sane length, because this comes
+ * from a web page and a page can say anything. Nothing is interpreted here —
+ * `mergePatient` decides what a value means and what to do when two sources
+ * disagree.
+ */
+function demographicsFrom(body: any): DemographicInput {
+  const raw = (body?.detectedDemographics ?? {}) as Record<string, unknown>;
+  const take = (key: string) => {
+    const value = String(raw?.[key] ?? '').trim();
+    return value ? value.slice(0, 60) : null;
+  };
+  return {
+    patientId: take('patientId'),
+    patientName: take('patientName'),
+    sex: take('sex'),
+    birthDate: take('birthDate'),
+    age: take('age'),
+  };
+}
+
+/**
+ * The patient, from the page and the transmission together.
+ *
+ * The specimen date is the analyser's own run time where it sent one, so the
+ * age is the age at the sample rather than the age today.
+ */
+function patientFor(body: any, transmission: { demographics: any; instrumentRunAt?: string | null; receivedAt?: string | null } | null): PatientContext {
+  return mergePatient({
+    lis: demographicsFrom(body),
+    analyser: transmission ? {
+      patientId: transmission.demographics?.patientId ?? null,
+      patientName: transmission.demographics?.patientName ?? null,
+      sex: transmission.demographics?.sex ?? null,
+      birthDate: transmission.demographics?.birthDate ?? null,
+      age: transmission.demographics?.age ?? null,
+    } : null,
+    manual: (body?.manualDemographics ?? null) as DemographicInput | null,
+    specimenDate: transmission?.instrumentRunAt ?? transmission?.receivedAt ?? null,
+  });
 }
 
 function candidatesFrom(body: any): IdentifierCandidate[] {
@@ -317,6 +362,9 @@ export function resultFillerRoutes() {
       // the record keeps the detail.
       markers: verdict.markers,
       corroborated: verdict.corroborated,
+      // The patient, from the page and the transmission together, so the
+      // panel can show what is known and what a calculation would still need.
+      patient: patientFor(req.body, verdict.transmissions[0] ?? null),
       tried,
       scan: {
         identifiers,
@@ -438,6 +486,9 @@ export function resultFillerRoutes() {
       unmatched = plan.unmatched;
       payload = { mode: 'configured', ...plan };
     }
+
+    const patient = patientFor(req.body, transmission);
+    payload.patient = patient;
 
     const fillUid = uuid();
     const inserted = db.prepare(`INSERT INTO rf_fills

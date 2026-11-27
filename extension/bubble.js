@@ -507,7 +507,125 @@
 
   /** One pass over the page: what identifies it, and what it is asking for. */
   function scanPage() {
-    return { identifiers: detectIdentifiers(), fields: detectFields() };
+    return { identifiers: detectIdentifiers(), fields: detectFields(), demographics: detectDemographics() };
+  }
+
+  /* ---- who the patient is ------------------------------------------------ */
+
+  /**
+   * The patient's details, read off the result page.
+   *
+   * A derived result often needs the patient and not only the specimen: an
+   * eGFR needs an age and a sex, and the analyser usually has neither. The
+   * LIS does, printed at the top of the very page being filled.
+   *
+   * Read by LABEL rather than by position, because no two LIS products lay
+   * this out the same way. Nothing here is specific to one of them: a caption
+   * reading "Sex", "Gender", "DOB" or "Date of Birth" is what is looked for,
+   * and the value is whatever follows it — the rest of its own text, the next
+   * cell, or the next node along, exactly as identifiers are already read.
+   *
+   * Nothing is inferred from a name and nothing is guessed. A field this does
+   * not find is reported absent, and the engine then asks for it rather than
+   * assuming one.
+   */
+  const DEMOGRAPHIC_LABELS = [
+    ['sex', /^(sex|gender)$/i],
+    ['age', /^age$/i],
+    ['birthDate', /^(d\.?o\.?b\.?|date of birth|birth date|birthdate|birth)$/i],
+    ['patientName', /^(patient name|name of patient|full name)$/i],
+    ['specimenDate', /^(specimen date|sample date|collection date|collected|date collected|attendance date|visit date)$/i],
+  ];
+
+  function detectDemographics() {
+    const out = {};
+    const captions = document.querySelectorAll('b, strong, label, th, td, span, div, dt, p');
+    for (const caption of captions) {
+      if (elements.host && elements.host.contains(caption)) continue;
+      const own = squash(Array.from(caption.childNodes)
+        .filter(node => node.nodeType === 3).map(node => node.textContent).join(' '));
+      const whole = squash(caption.textContent);
+      const label = (own || whole).replace(/[:?\s]+$/, '');
+      if (!label || label.length > 32) continue;
+
+      const field = DEMOGRAPHIC_LABELS.find(([, pattern]) => pattern.test(label));
+      if (!field || out[field[0]]) continue;
+
+      /*
+       * The value is what follows the caption, and only that.
+       *
+       * The walk stops at the first element sibling. A definition list reads
+       * <dt>Gender</dt><dd>NA</dd><dt>D.O.B.</dt>, and a walk that kept going
+       * past the empty <dd> would take the NEXT FIELD'S LABEL as this field's
+       * value — recording the sex as "D.O.B.". A caption is never a value, so
+       * one that looks like a label is refused outright as well.
+       */
+      const candidates = [];
+      if (whole.length > label.length) candidates.push(whole.slice(label.length));
+      let node = caption.nextSibling;
+      while (node) {
+        if (node.nodeType === 3) { if (squash(node.textContent)) candidates.push(squash(node.textContent)); }
+        else if (node.nodeType === 1) { candidates.push(squash(node.textContent)); break; }
+        node = node.nextSibling;
+      }
+      if (caption.htmlFor) {
+        const target = document.getElementById(caption.htmlFor);
+        if (target) candidates.push(textOf(target));
+      }
+      for (const candidate of candidates) {
+        const value = squash(candidate).replace(/^[:\-\u2013?\s]+/, '').slice(0, 60);
+        if (!value || /^(na|n\/a|nil|none|unknown|-{1,2})$/i.test(value)) continue;
+        if (DEMOGRAPHIC_LABELS.some(([, pattern]) => pattern.test(value.replace(/[:?\s]+$/, '')))) continue;
+        out[field[0]] = value;
+        break;
+      }
+    }
+
+    /*
+     * A patient header that labels nothing.
+     *
+     * LHIMS prints the name as a heading and the sex, age and date of birth
+     * as bare text beneath it, with no captions at all. Those shapes are
+     * unmistakable on their own — "Male", "72 Year(s)", a dd-mm-yyyy date —
+     * so they are read where a label did not supply them, and only from a
+     * block that also holds one of the others, so a date somewhere else on
+     * the page cannot be taken for a date of birth.
+     */
+    if (!out.sex || !out.age || !out.birthDate) readPatientHeader(out);
+    return out;
+  }
+
+  function readPatientHeader(out) {
+    const SEX = /\b(male|female)\b/i;
+    const AGE = /\b(\d{1,3})\s*(?:year|yr)s?\b/i;
+    const DATE = /\b(\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b/;
+
+    /*
+     * The block that holds the MOST of the three, and the tightest such block.
+     *
+     * Most first, then shortest: a header holding sex, age and date of birth
+     * contains a smaller element holding only sex and age, and taking the
+     * shortest match outright would settle on that one and lose the date.
+     */
+    let best = null;
+    let bestScore = 0;
+    for (const block of document.querySelectorAll('div, td, section, header, li')) {
+      if (elements.host && elements.host.contains(block)) continue;
+      const text = squash(block.textContent);
+      if (!text || text.length > 260) continue;
+      // Two of the three together is what makes this the patient's own block.
+      const score = (SEX.test(text) ? 1 : 0) + (AGE.test(text) ? 1 : 0) + (DATE.test(text) ? 1 : 0);
+      if (score < 2) continue;
+      if (score > bestScore || (score === bestScore && best && text.length < best.length)) {
+        best = text;
+        bestScore = score;
+      }
+    }
+    if (!best) return;
+
+    if (!out.sex) { const m = SEX.exec(best); if (m) out.sex = m[1]; }
+    if (!out.age) { const m = AGE.exec(best); if (m) out.age = m[1]; }
+    if (!out.birthDate) { const m = DATE.exec(best); if (m) out.birthDate = m[1]; }
   }
 
   /**
@@ -848,6 +966,25 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
    * ASTM fills its abnormality field on every result, and on a normal one it
    * says N. Painting that red turns a clean count into a wall of alarms.
    */
+  /*
+   * Age and sex, where the page supplied them.
+   *
+   * Shown because a derived result depends on them, so the bench can see at a
+   * glance what a calculation had to work with. One line, and nothing at all
+   * when there is nothing to say.
+   */
+  function patientLine() {
+    const patient = state.verdict?.patient;
+    if (!patient) return '';
+    const parts = [];
+    if (patient.sex) parts.push(patient.sex === 'M' ? 'Male' : 'Female');
+    if (patient.age !== null && patient.age !== undefined) parts.push(`${patient.age} yr`);
+    if (!parts.length) return '';
+    const conflict = (patient.conflicts || []).length
+      ? `<span class="flag warn">${escapeHtml((patient.conflicts || []).map(c => c.field).join(', '))} differs</span>` : '';
+    return `<div class="row"><span>Patient details</span><strong>${escapeHtml(parts.join(' · '))}${conflict}</strong></div>`;
+  }
+
   function flagTone(flag) {
     const raw = String(flag ?? '').trim().toUpperCase();
     if (!raw || raw === 'N' || raw === 'NORM' || raw === 'NORMAL' || raw === 'NR') return 'quiet';
@@ -929,6 +1066,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       parts.push(`<div class="card">
         <div class="row"><span>From</span><strong>${escapeHtml(chosen.analyser || 'Analyser')} · ${escapeHtml(String(chosen.receivedAt).replace('T', ' ').slice(0, 16))}</strong></div>
         ${chosen.patient ? `<div class="row"><span>Patient</span><strong>${escapeHtml(chosen.patient)}</strong></div>` : ''}
+        ${patientLine()}
         <ul class="results">${chosen.readings.map(r => `
           <li><b>${escapeHtml(r.analyte || r.code)}</b><em>${escapeHtml(r.value)}${r.unit ? ` ${escapeHtml(r.unit)}` : ''}${r.flag ? `<span class="flag ${flagTone(r.flag)}">${escapeHtml(r.flag)}</span>` : ''}</em></li>`).join('')}
         </ul>
@@ -1094,6 +1232,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     const response = await ask('verify', {
       adapterCode: state.adapter.adapterCode,
       detectedIdentifiers: state.scan.identifiers,
+      detectedDemographics: state.scan.demographics || {},
       detectedFields: state.scan.fields,
       url: location.href,
       title: document.title,
@@ -1127,6 +1266,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     const response = await ask('populate', {
       adapterCode: state.adapter.adapterCode,
       detectedIdentifiers: state.scan.identifiers,
+      detectedDemographics: state.scan.demographics || {},
       detectedFields: state.scan.fields,
       messageId: state.chosenId || undefined,
       confirmed: Boolean(confirmed),

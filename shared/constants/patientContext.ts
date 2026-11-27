@@ -1,0 +1,249 @@
+/**
+ * Who the patient is, assembled from everything that knows.
+ *
+ * ----------------------------------------------------------------------------
+ * Why
+ * ----------------------------------------------------------------------------
+ * A derived result often needs the patient and not only the specimen. An
+ * eGFR needs an age and a sex; a corrected calcium needs an albumin and
+ * nothing else. The analyser frequently has neither: a BT1500 export carries
+ * a name and a number and no date of birth at all, and a Sysmex is given
+ * whatever the bench typed into it.
+ *
+ * The result-entry page has all of it, printed at the top, because the LIS
+ * knows the patient. So the page is read as well, and the two are put
+ * together here — one place, so the filler, the report and the calculations
+ * cannot come to three different conclusions about the same person.
+ *
+ * ----------------------------------------------------------------------------
+ * The rules
+ * ----------------------------------------------------------------------------
+ * THE LIS IS PREFERRED. It is the patient register; the analyser holds
+ * whatever it was handed at the bench.
+ *
+ * A DISAGREEMENT IS NOT RESOLVED, IT IS REPORTED. Two sources differing on
+ * sex or date of birth may mean the wrong patient, and picking the more
+ * authoritative one would hide exactly the case worth seeing.
+ *
+ * AGE IS AT THE SPECIMEN, NOT TODAY. A result belongs to the day the sample
+ * was taken. A LIS prints the age the patient is now, which for a sample
+ * drawn months ago is a different number and, across a birthday that crosses
+ * a paediatric band, a different reference interval.
+ */
+
+export type DemographicSource = 'lis' | 'analyser' | 'manual' | 'derived';
+
+export interface PatientContext {
+  patientId: string | null;
+  patientName: string | null;
+  /** 'M' or 'F'. Anything else is carried as stated and not interpreted. */
+  sex: 'M' | 'F' | null;
+  /** ISO yyyy-mm-dd. */
+  birthDate: string | null;
+  /** Whole years at the specimen date, where that can be worked out. */
+  age: number | null;
+  /** Where each field came from. */
+  sources: Partial<Record<keyof Omit<PatientContext, 'sources' | 'conflicts' | 'notes'>, DemographicSource>>;
+  /** Fields two sources disagreed about. Nothing is chosen for these. */
+  conflicts: Array<{ field: string; lis: string; analyser: string }>;
+  notes: string[];
+}
+
+export const EMPTY_PATIENT: PatientContext = {
+  patientId: null, patientName: null, sex: null, birthDate: null, age: null,
+  sources: {}, conflicts: [], notes: [],
+};
+
+/** What one source says. Every field optional; most sources have few. */
+export interface DemographicInput {
+  patientId?: string | null;
+  patientName?: string | null;
+  sex?: string | null;
+  birthDate?: string | null;
+  /** An age the source states in words or years, used where no date of birth is given. */
+  age?: string | number | null;
+}
+
+function tidy(value: unknown): string {
+  return String(value ?? '').trim();
+}
+
+/** 'Male', 'M', 'female', 'F' — and nothing invented from anything else. */
+export function readSex(value: unknown): 'M' | 'F' | null {
+  const text = tidy(value).toUpperCase();
+  if (!text) return null;
+  if (/^M(ALE)?$/.test(text)) return 'M';
+  if (/^F(EMALE)?$/.test(text)) return 'F';
+  return null;
+}
+
+/** A whole number of years out of '72', '66 Year(s)', '72 yrs'. */
+export function readAge(value: unknown): number | null {
+  const text = tidy(value);
+  if (!text) return null;
+  const match = /(\d{1,3})\s*(y|yr|yrs|year|years)?\b/i.exec(text);
+  if (!match) return null;
+  const years = Number(match[1]);
+  return Number.isInteger(years) && years >= 0 && years < 130 ? years : null;
+}
+
+/**
+ * A date of birth, in whichever order the LIS writes it.
+ *
+ * `17-09-1984` can only be day first. `05-03-1960` cannot be told apart on its
+ * own, so where the page ALSO states an age the two readings are tried and the
+ * one that agrees is taken — which settles it from the page's own evidence
+ * rather than from an assumption about the country. With no age to check
+ * against, day-first is taken, since that is what every LIS seen here writes,
+ * and the reading is noted as assumed.
+ */
+export function readBirthDate(value: unknown, statedAge?: number | null, on?: string | null):
+{ date: string | null; assumed: boolean } {
+  const text = tidy(value);
+  if (!text) return { date: null, assumed: false };
+
+  const iso = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(text);
+  if (iso) return { date: pad(iso[1], iso[2], iso[3]), assumed: false };
+
+  const parts = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(text);
+  if (!parts) return { date: null, assumed: false };
+  const first = Number(parts[1]);
+  const second = Number(parts[2]);
+  const year = parts[3];
+
+  if (first > 12 && second <= 12) return { date: pad(year, parts[2], parts[1]), assumed: false };
+  if (second > 12 && first <= 12) return { date: pad(year, parts[1], parts[2]), assumed: false };
+
+  const dayFirst = pad(year, parts[2], parts[1]);
+  const monthFirst = pad(year, parts[1], parts[2]);
+  if (Number.isInteger(statedAge as number)) {
+    const a = ageOn(dayFirst, on);
+    const b = ageOn(monthFirst, on);
+    if (a === statedAge && b !== statedAge) return { date: dayFirst, assumed: false };
+    if (b === statedAge && a !== statedAge) return { date: monthFirst, assumed: false };
+  }
+  return { date: dayFirst, assumed: dayFirst !== monthFirst };
+}
+
+function pad(year: string, month: string, day: string): string | null {
+  const m = Number(month);
+  const d = Number(day);
+  if (!(m >= 1 && m <= 12) || !(d >= 1 && d <= 31)) return null;
+  return `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+/** Whole years between a birth date and a given day, or today. */
+export function ageOn(birthDate: string | null, on?: string | null): number | null {
+  if (!birthDate) return null;
+  const born = Date.parse(`${birthDate}T00:00:00Z`);
+  const at = on ? Date.parse(`${String(on).replace(' ', 'T').slice(0, 19)}Z`) : Date.now();
+  if (!Number.isFinite(born) || !Number.isFinite(at) || at < born) return null;
+  const b = new Date(born);
+  const d = new Date(at);
+  let years = d.getUTCFullYear() - b.getUTCFullYear();
+  const before = d.getUTCMonth() < b.getUTCMonth()
+    || (d.getUTCMonth() === b.getUTCMonth() && d.getUTCDate() < b.getUTCDate());
+  if (before) years--;
+  return years >= 0 && years < 130 ? years : null;
+}
+
+/**
+ * Put the sources together.
+ *
+ * `specimenDate` is when the sample was taken — the analyser's run time where
+ * there is one. The age is worked out at that moment, because that is the age
+ * the result belongs to.
+ */
+export function mergePatient(options: {
+  lis?: DemographicInput | null;
+  analyser?: DemographicInput | null;
+  manual?: DemographicInput | null;
+  specimenDate?: string | null;
+}): PatientContext {
+  const out: PatientContext = { ...EMPTY_PATIENT, sources: {}, conflicts: [], notes: [] };
+  const lis = options.lis ?? {};
+  const analyser = options.analyser ?? {};
+  const manual = options.manual ?? {};
+  const specimen = tidy(options.specimenDate) || null;
+
+  /*
+   * Order of preference: something a person typed in deliberately, then the
+   * patient register, then whatever the analyser was handed.
+   */
+  const pick = <T>(field: keyof PatientContext, readers: Array<[DemographicSource, T | null]>): T | null => {
+    for (const [source, value] of readers) {
+      if (value !== null && value !== undefined && value !== '') {
+        (out.sources as Record<string, DemographicSource>)[field as string] = source;
+        return value;
+      }
+    }
+    return null;
+  };
+
+  out.patientId = pick('patientId', [
+    ['manual', tidy(manual.patientId) || null],
+    ['lis', tidy(lis.patientId) || null],
+    ['analyser', tidy(analyser.patientId) || null],
+  ]);
+  out.patientName = pick('patientName', [
+    ['manual', tidy(manual.patientName) || null],
+    ['lis', tidy(lis.patientName) || null],
+    ['analyser', tidy(analyser.patientName) || null],
+  ]);
+
+  const lisSex = readSex(lis.sex);
+  const analyserSex = readSex(analyser.sex);
+  const manualSex = readSex(manual.sex);
+  if (lisSex && analyserSex && lisSex !== analyserSex) {
+    out.conflicts.push({ field: 'sex', lis: lisSex, analyser: analyserSex });
+  }
+  out.sex = pick('sex', [['manual', manualSex], ['lis', lisSex], ['analyser', analyserSex]]);
+
+  const lisAge = readAge(lis.age);
+  const lisBirth = readBirthDate(lis.birthDate, lisAge, specimen);
+  const analyserBirth = readBirthDate(analyser.birthDate, readAge(analyser.age), specimen);
+  const manualBirth = readBirthDate(manual.birthDate, readAge(manual.age), specimen);
+  if (lisBirth.date && analyserBirth.date && lisBirth.date !== analyserBirth.date) {
+    out.conflicts.push({ field: 'birthDate', lis: lisBirth.date, analyser: analyserBirth.date });
+  }
+  if (lisBirth.assumed) {
+    out.notes.push(`The date of birth ${tidy(lis.birthDate)} was read as day first. Nothing on the page settles the order.`);
+  }
+  out.birthDate = pick('birthDate', [
+    ['manual', manualBirth.date], ['lis', lisBirth.date], ['analyser', analyserBirth.date],
+  ]);
+
+  /*
+   * Age at the specimen, from the date of birth, in preference to any age a
+   * source states. A LIS prints the age the patient is TODAY; a sample drawn
+   * weeks ago belongs to the age they were then, and across a birthday that
+   * is a different number and sometimes a different reference interval.
+   */
+  const computed = ageOn(out.birthDate, specimen);
+  if (computed !== null) {
+    out.age = computed;
+    out.sources.age = 'derived';
+    if (lisAge !== null && lisAge !== computed) {
+      out.notes.push(`The page shows ${lisAge}; at the specimen date the patient was ${computed}. `
+        + 'The specimen date is used.');
+    }
+  } else {
+    out.age = pick('age', [
+      ['manual', readAge(manual.age)], ['lis', lisAge], ['analyser', readAge(analyser.age)],
+    ]);
+    if (out.age !== null && !specimen) {
+      out.notes.push('No date of birth, so the age is the one stated rather than the age at the specimen.');
+    }
+  }
+  return out;
+}
+
+/** Fields a calculation needs that this context does not have. */
+export function missingFor(context: PatientContext, needs: string[]): string[] {
+  const has: Record<string, boolean> = {
+    age: context.age !== null,
+    sex: context.sex !== null,
+    birthDate: Boolean(context.birthDate),
+  };
+  return needs.filter(need => has[need] === false);
+}

@@ -83,6 +83,7 @@ jobs:
           npx tsx scripts/bt1500-export-check.mjs
           npx tsx scripts/result-identity-check.mjs
           npx tsx scripts/result-harmonisation-check.mjs
+          npx tsx scripts/patient-context-check.mjs
           npx tsx scripts/units-check.mjs
           npm run check:link-form
 
