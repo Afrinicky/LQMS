@@ -19,6 +19,7 @@ import { resolvePermission, explainUserAccess } from '../services/permissionReso
 import { trainingFileFor } from '../services/trainingRecord.js';
 import { ACCESS_LEVELS, LEVEL_ACTIONS, featuresOfModule, type AccessLevel } from '../../shared/constants/features.js';
 import { isCorePositionTitle } from '../../shared/constants/modules.js';
+import { ensureSupervisingPost, suggestedHeadPost, supervisingPostTitle, type EnsurePostOutcome } from '../services/unitPosts.js';
 import { isTimeLimited } from '../../shared/constants/personnel.js';
 import { runPlacementTick } from '../services/placementLifecycle.js';
 import { pendingRequests, recentRequests, decideRequest } from '../services/passwordResetService.js';
@@ -31,10 +32,10 @@ import {
 import { appoint, vacate } from '../services/appointments.js';
 import {
   setClinicalUnit, addUnitMembership, removeUnitMembership, unitsForStaff,
-  countableUnits, UNIT_GRANT_LEVELS,
+  countableUnits, unitPerformsTests, UNIT_GRANT_LEVELS,
 } from '../services/unitMembership.js';
 import {
-  PRIMARY_ROLES, requiresClinicalUnit, cadreForPrimaryRole,
+  PRIMARY_ROLES, requiresClinicalUnit, cadreForPrimaryRole, isBenchGradeTitle,
 } from '../../shared/constants/roles.js';
 import { adminUnitService } from '../../shared/constants/labUnits.js';
 import { mintViewTicket, VIEW_TICKET_MS } from '../services/viewTickets.js';
@@ -1192,6 +1193,24 @@ export function commonRoutes() {
   router.post('/positions', requirePermission('settings', 'create'), (req, res) => {
     const { title, description, reportsToPositionId } = req.body;
     if (!title || !String(title).trim()) return res.status(400).json({ error: 'A position title is required.' });
+    /*
+     * A grade is not a post.
+     *
+     * "Biomedical Scientist", "Lab Technician" and "Intern" were created as
+     * positions so that people could be put somewhere, and the organogram
+     * then drew a grade beside the Quality Manager. The two lanes are
+     * separate: what somebody IS is their primary role, what they HOLD is a
+     * post. A title that names a grade is refused here and pointed at the
+     * register instead. A real post that happens to contain a grade word —
+     * "Chief Technician", "Scientist in charge of QC" — is unaffected,
+     * because it names a post.
+     */
+    if (isBenchGradeTitle(String(title))) {
+      return res.status(400).json({
+        error: `"${String(title).trim()}" is a grade, not a post. A grade is the primary role on a person's record; `
+          + 'set it on the personnel register. Name a post after the job — "Haematology Unit Supervisor", "Stores Officer".',
+      });
+    }
     try {
       // A new post is classified from its title unless the form says otherwise.
       const core = req.body.isCore === undefined ? (isCorePositionTitle(String(title)) ? 1 : 0) : (req.body.isCore ? 1 : 0);
@@ -1477,9 +1496,12 @@ export function commonRoutes() {
       'Data Officer': 'Laboratory Manager',
       'Stores Officer': 'Laboratory Manager',
       'POCT Officer': 'Quality Manager',
-      'Quality Team Member': 'Quality Manager',
-      'Biomedical Scientist': 'Haematology Unit Supervisor',
-      'Technician': 'Biomedical Scientist',
+      'Internal Auditor': 'Laboratory Manager',
+      'Secretary': 'Laboratory Manager',
+      // Bench grades are NOT on the organogram. "Biomedical Scientist" and
+      // "Technician" were drawn here as posts reporting to a supervisor,
+      // which is how a grade came to look like an appointment; a grade is a
+      // PRIMARY ROLE on the person, and the two lanes do not meet.
     };
     const idByTitle = new Map<string, number>();
     for (const p of db.prepare('SELECT id, title FROM positions').all() as any[]) idByTitle.set(p.title, p.id);
@@ -1915,14 +1937,23 @@ export function commonRoutes() {
       db.prepare('DELETE FROM staff WHERE id = ?').run(r.lastInsertRowid);
       return res.status(400).json({ error: unitError });
     }
-    // An initial post is an appointment like any other, so it is made the same
-    // way — the post's existing holder stands down, and a unit it supervises
-    // changes hands with it.
-    if (idOrNull(req.body.positionId)) {
-      appoint(db, { positionId: idOrNull(req.body.positionId), staffId: Number(r.lastInsertRowid), kind: 'holder' });
-    }
+    /*
+     * A new member of staff gets a GRADE, and nothing else.
+     *
+     * Registering somebody and appointing them in one action put a post on a
+     * record before anybody had decided they should hold it, and it did so
+     * from a screen that shows neither who holds the post today nor what
+     * holding it is worth. Both are on the appointment register, which is
+     * where a post changes hands.
+     */
+    const postDeferred = Boolean(idOrNull(req.body.positionId));
     audit(req, { action: 'create', entity: 'staff', entityId: r.lastInsertRowid, newValue: req.body });
-    res.status(201).json({ id: r.lastInsertRowid });
+    res.status(201).json({
+      id: r.lastInsertRowid,
+      note: postDeferred
+        ? `${primaryRole.name} was recorded. A post is held by appointment — make it under Settings → People & Access → Positions & Organogram → Appointments.`
+        : undefined,
+    });
   });
   router.put('/staff/:id', requirePermission('personnel.self', 'view'), (req, res) => {
     const existing = getDb().prepare('SELECT * FROM staff WHERE id = ?').get(req.params.id);
@@ -1999,11 +2030,24 @@ export function commonRoutes() {
       if (unitError) return res.status(400).json({ error: unitError });
     }
 
-    // An account linked to this person works under their grade, so a change of
-    // grade carries to the login and ends the sessions it was granted under.
+    /*
+     * The grade on the register and the grade on the login are ONE value.
+     *
+     * The account is brought into line whenever the register changes, and
+     * `PUT /users/:id` does the same in the other direction, so the two can
+     * no longer disagree. The old test for this also required the account to
+     * already hold a primary role, which is precisely the case that had gone
+     * wrong: an account left on a position profile by an older build was
+     * never corrected, and the register and the login then drifted apart for
+     * good. Any account but the administrator's follows the register now.
+     *
+     * The administrator is the one exception: its access is what repairs a
+     * laboratory that has locked itself out, and a change of grade on a
+     * personnel record must not be able to take it away.
+     */
     if (cols.primary_role_id) {
       const account = db.prepare(`SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id
-          WHERE u.staff_id = ? AND r.is_administrator = 0 AND r.kind = 'primary' AND u.role_id <> ?`)
+          WHERE u.staff_id = ? AND r.is_administrator = 0 AND u.role_id <> ?`)
         .get(req.params.id, cols.primary_role_id) as { id: number } | undefined;
       if (account) {
         db.prepare('UPDATE users SET role_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(cols.primary_role_id, account.id);
@@ -2080,21 +2124,16 @@ export function commonRoutes() {
         audit(req, { action: 'create', entity: 'staff', entityId: staffId, newValue: { employeeNo, fullName: composedName, email, phone, sectionId, primaryRole: grade.name } });
 
         /*
-         * The posts this person is being appointed to.
+         * Registration records a GRADE. A post is an appointment.
          *
-         * Through the register, so registering somebody as a unit supervisor
-         * stands the incumbent down and hands the unit over, rather than
-         * quietly creating a second holder — which is exactly how a
-         * laboratory ended up with two Microbiology supervisors.
-         *
-         * A post that cannot be given — one already held and refused — does
-         * not fail the registration: the person is registered, and the
-         * appointment register shows what they hold.
+         * Giving somebody a post as they are registered put it on the record
+         * before anybody had decided they should hold it, from a screen that
+         * shows neither who holds it today nor what holding it is worth. The
+         * appointment register is where a post changes hands, and it is the
+         * only place that stands the incumbent down and hands the unit over
+         * with it.
          */
-        const allPositions = Array.from(new Set((positionIds ?? []).map(p => idOrNull(p)).filter((p): p is number => p !== null)));
-        for (const positionId of allPositions) {
-          appoint(db, { positionId, staffId, kind: 'holder' });
-        }
+        const postsDeferred = Array.from(new Set((positionIds ?? []).map(p => idOrNull(p)).filter((p): p is number => p !== null))).length;
 
         let userId: number | null = null;
         if (createUser) {
@@ -2119,9 +2158,14 @@ export function commonRoutes() {
             .run(staffId, a.moduleKey, idOrNull(a.sectionId), a.level, req.user!.id);
           audit(req, { action: 'create', entity: 'technical_authorizations', entityId: Number(authResult.lastInsertRowid), newValue: { staffId, ...a } });
         }
-        return { staffId, userId };
+        return { staffId, userId, postsDeferred };
       })();
-      res.status(201).json(out);
+      res.status(201).json({
+        ...out,
+        note: out.postsDeferred
+          ? 'The person was registered with their primary role. A post is held by appointment — make it under Settings → People & Access → Positions & Organogram → Appointments.'
+          : undefined,
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to register staff member.' });
     }
@@ -3233,11 +3277,22 @@ export function commonRoutes() {
    */
   router.get('/sections', requireAuth, (req, res) => {
     const kind = String(req.query.kind ?? 'clinical');
-    const where = kind === 'all' ? '' : "AND IFNULL(unit_kind, 'clinical') = ?";
-    const sql = `SELECT id, name, department_id, unit_kind AS unitKind, is_pseudo AS isPseudo
+    /*
+     * `?kind=rostered` — the units the monthly reassignment memo covers.
+     *
+     * Every clinical unit, plus the offices a laboratory has said to roster
+     * beside them. The Stores is sometimes on the memo and the Quality Office
+     * almost never is, so it is a per-unit choice rather than a rule about
+     * pseudo units, and it is made on the unit's own page.
+     */
+    const where = kind === 'all' ? ''
+      : kind === 'rostered' ? "AND (IFNULL(unit_kind, 'clinical') = 'clinical' OR COALESCE(in_reassignment, 0) = 1)"
+      : "AND IFNULL(unit_kind, 'clinical') = ?";
+    const sql = `SELECT id, name, department_id, unit_kind AS unitKind, is_pseudo AS isPseudo,
+         COALESCE(performs_tests, 1) AS performsTests, COALESCE(in_reassignment, 0) AS inReassignment
        FROM sections WHERE is_active = 1 ${where} ORDER BY unit_kind, name`;
     const stmt = getDb().prepare(sql);
-    res.json(kind === 'all' ? stmt.all() : stmt.all(kind === 'administrative' ? 'administrative' : 'clinical'));
+    res.json(kind === 'all' || kind === 'rostered' ? stmt.all() : stmt.all(kind === 'administrative' ? 'administrative' : 'clinical'));
   });
 
   /**
@@ -3268,13 +3323,26 @@ export function commonRoutes() {
     // Clinical by default, for the same reason as `/sections` above: every
     // caller of this is bench work, and an office is not a bench.
     const kind = String(req.query.kind ?? 'clinical');
+    /*
+     * `?testing=1` — the units where tests are actually run.
+     *
+     * A phlebotomy or reception unit is clinical, and it runs nothing. Every
+     * form about bench work — a control, an analyser, a calibration, a test
+     * on the menu — must not offer it, because a record filed against it
+     * could never be completed and the unit would then read as a gap in the
+     * laboratory's quality control for ever.
+     */
+    const testingOnly = String(req.query.testing ?? '') === '1';
+    const testFilter = testingOnly ? ' AND COALESCE(s.performs_tests, 1) = 1' : '';
     const rows = (kind === 'all'
-      ? db.prepare(`SELECT s.id, s.name, s.department_id, d.name AS department_name, s.head_staff_id, s.unit_kind
+      ? db.prepare(`SELECT s.id, s.name, s.department_id, d.name AS department_name, s.head_staff_id, s.unit_kind,
+            COALESCE(s.performs_tests, 1) AS performs_tests
           FROM sections s LEFT JOIN departments d ON d.id = s.department_id
-          WHERE s.is_active = 1 ORDER BY s.unit_kind, s.name`).all()
-      : db.prepare(`SELECT s.id, s.name, s.department_id, d.name AS department_name, s.head_staff_id, s.unit_kind
+          WHERE s.is_active = 1${testFilter} ORDER BY s.unit_kind, s.name`).all()
+      : db.prepare(`SELECT s.id, s.name, s.department_id, d.name AS department_name, s.head_staff_id, s.unit_kind,
+            COALESCE(s.performs_tests, 1) AS performs_tests
           FROM sections s LEFT JOIN departments d ON d.id = s.department_id
-          WHERE s.is_active = 1 AND IFNULL(s.unit_kind, 'clinical') = ? ORDER BY s.name`)
+          WHERE s.is_active = 1 AND IFNULL(s.unit_kind, 'clinical') = ?${testFilter} ORDER BY s.name`)
         .all(kind === 'administrative' ? 'administrative' : 'clinical')) as any[];
     res.json({
       mine: mine === null ? null : Number(mine),
@@ -3291,6 +3359,7 @@ export function commonRoutes() {
         id: r.id, name: r.name, department_id: r.department_id,
         departmentName: r.department_name ?? null,
         unitKind: r.unit_kind ?? 'clinical',
+        performsTests: Number(r.performs_tests ?? 1),
         isMine: mine !== null && Number(r.id) === Number(mine),
       })),
     });
@@ -3310,7 +3379,10 @@ export function commonRoutes() {
       SELECT s.id, s.name, s.code, s.description, s.service_summary AS serviceSummary, s.operating_hours AS operatingHours,
         s.department_id AS departmentId, d.name AS departmentName, s.head_staff_id AS headStaffId, hs.full_name AS headStaffName, s.is_active AS isActive,
         s.unit_kind AS unitKind, s.is_pseudo AS isPseudo, s.service_module AS serviceModule,
+        COALESCE(s.performs_tests, 1) AS performsTests, COALESCE(s.in_reassignment, 0) AS inReassignment,
         s.head_position_id AS headPositionId, hp.title AS headPositionTitle,
+        (SELECT p.id FROM positions p WHERE p.supervises_section_id = s.id AND COALESCE(p.is_active, 1) = 1 ORDER BY p.id LIMIT 1) AS supervisingPostId,
+        (SELECT p.title FROM positions p WHERE p.supervises_section_id = s.id AND COALESCE(p.is_active, 1) = 1 ORDER BY p.id LIMIT 1) AS supervisingPostTitle,
         (SELECT COUNT(*) FROM staff_unit_memberships m WHERE m.section_id = s.id) AS memberCount,
         (SELECT COUNT(*) FROM section_services ss WHERE ss.section_id = s.id AND ss.is_offered = 1) AS servicesOffered,
         (SELECT COUNT(*) FROM section_services ss WHERE ss.section_id = s.id AND ss.is_offered = 0) AS servicesNotOffered,
@@ -3341,17 +3413,48 @@ export function commonRoutes() {
       const unitKind = req.body.unitKind === 'administrative' ? 'administrative' : 'clinical';
       const isPseudo = unitKind === 'administrative' ? (req.body.isPseudo === false ? 0 : 1) : 0;
       const serviceModule = unitKind === 'administrative' ? (String(req.body.serviceModule ?? '').trim() || null) : null;
+      /*
+       * Does this unit perform tests?
+       *
+       * A clinical unit does unless the laboratory says otherwise. Reception
+       * & Phlebotomy is a clinical unit that takes samples and runs none, and
+       * holding it to a test menu, analysers, internal quality control and
+       * calibration was asking it for records it can never have. An
+       * administrative unit never performs tests.
+       */
+      const performsTests = unitKind === 'administrative' ? 0 : (req.body.performsTests === false ? 0 : 1);
+      // Whether a pseudo unit is listed on the monthly reassignment memo is
+      // the laboratory's choice: some offices are rostered with the benches,
+      // most are not. A clinical unit is always on it.
+      const inReassignment = unitKind === 'clinical' ? 1 : (req.body.inReassignment ? 1 : 0);
       const r = db.prepare(`INSERT INTO sections
-          (department_id, name, code, description, service_summary, operating_hours, unit_kind, is_pseudo, service_module, is_active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`)
+          (department_id, name, code, description, service_summary, operating_hours, unit_kind, is_pseudo, service_module,
+           performs_tests, in_reassignment, is_active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`)
         .run(deptId, String(name).trim(), code || null, description || null, serviceSummary || null, operatingHours || null,
-          unitKind, isPseudo, serviceModule);
-      audit(req, { action: 'create', entity: 'sections', entityId: Number(r.lastInsertRowid), newValue: req.body });
+          unitKind, isPseudo, serviceModule, performsTests, inReassignment);
+      const sectionId = Number(r.lastInsertRowid);
+      /*
+       * And its supervising post, with it.
+       *
+       * A unit with no supervising post cannot be given a supervisor at all —
+       * the Appointments register has nothing to appoint anybody to — and
+       * nothing on this screen used to say so. A clinical unit gets a post of
+       * its own; an office draws its head from a post the laboratory already
+       * has, which is why the Stores Officer heads the Stores rather than a
+       * second "Stores Officer" being invented beside him.
+       */
+      let post: EnsurePostOutcome = { positionId: null, title: null, created: false, attached: false };
+      try { post = ensureSupervisingPost(db, sectionId, { preferredPositionId: req.body.headPositionId }); }
+      catch { /* the unit stands; its post can be named on the Appointments tab */ }
+      audit(req, { action: 'create', entity: 'sections', entityId: sectionId, newValue: { ...req.body, supervisingPost: post.title ?? null } });
       res.status(201).json({
-        id: Number(r.lastInsertRowid),
-        note: headStaffId
-          ? 'The unit was created. Appoint its supervisor under Settings → People & Access → Positions & Organogram → Appointments.'
-          : undefined,
+        id: sectionId,
+        supervisingPostId: post.positionId,
+        supervisingPostTitle: post.title,
+        note: post.title
+          ? `The unit was created, ${post.created ? 'and' : 'and is supervised by the existing post'} "${post.title}"${post.created ? ' was created to supervise it' : ''}. Appoint somebody to it under Settings → People & Access → Positions & Organogram → Appointments.`
+          : 'The unit was created. Name its supervising post under Settings → People & Access → Positions & Organogram → Appointments.',
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error && /UNIQUE/.test(err.message) ? 'A unit with that name already exists in this department.' : (err instanceof Error ? err.message : 'Failed to create unit.') });
@@ -3403,11 +3506,48 @@ export function commonRoutes() {
       }
     }
 
+    /*
+     * Does the unit perform tests, and is it on the reassignment memo?
+     *
+     * An administrative unit performs none by definition. A clinical unit
+     * does unless the laboratory says otherwise — Reception & Phlebotomy
+     * takes samples and runs nothing, and everything diagnostic the system
+     * expects of a unit (a test menu, analysers, internal quality control,
+     * calibration, analyser maintenance) is dropped for one that says no.
+     * Nothing already recorded is deleted: the rows stay and come back if the
+     * answer changes.
+     */
+    const performsTests = unitKind === 'administrative' ? 0
+      : req.body.performsTests === undefined ? (prev.performs_tests === undefined || prev.performs_tests === null ? 1 : (prev.performs_tests ? 1 : 0))
+      : (req.body.performsTests ? 1 : 0);
+    const inReassignment = unitKind === 'clinical' ? 1
+      : req.body.inReassignment === undefined ? (prev.in_reassignment ? 1 : 0)
+      : (req.body.inReassignment ? 1 : 0);
     db.prepare(`UPDATE sections SET name = ?, code = ?, description = ?, service_summary = ?, operating_hours = ?,
-        department_id = ?, unit_kind = ?, is_pseudo = ?, service_module = ?, head_staff_id = head_staff_id WHERE id = ?`)
+        department_id = ?, unit_kind = ?, is_pseudo = ?, service_module = ?, performs_tests = ?, in_reassignment = ?,
+        head_staff_id = head_staff_id WHERE id = ?`)
       .run(req.body.name ?? prev.name, req.body.code ?? null, req.body.description ?? null, req.body.serviceSummary ?? null,
         req.body.operatingHours ?? null, idOrNull(req.body.departmentId) ?? prev.department_id,
-        unitKind, isPseudo, serviceModule, req.params.id);
+        unitKind, isPseudo, serviceModule, performsTests, inReassignment, req.params.id);
+    /*
+     * Which post heads the unit.
+     *
+     * An office that the laboratory points at a different existing post —
+     * the Stores at the Stores Officer, say — is re-pointed here, through the
+     * one place that records it, so the unit's head keeps following whoever
+     * holds that post.
+     */
+    if (req.body.headPositionId !== undefined) {
+      const wanted = idOrNull(req.body.headPositionId);
+      const current = db.prepare(`SELECT id FROM positions WHERE supervises_section_id = ? AND COALESCE(is_active, 1) = 1`)
+        .get(req.params.id) as { id: number } | undefined;
+      if (wanted !== (current?.id ?? null)) {
+        if (current) db.prepare('UPDATE positions SET supervises_section_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(current.id);
+        db.prepare('UPDATE sections SET head_position_id = ? WHERE id = ?').run(wanted, req.params.id);
+        if (wanted) { try { ensureSupervisingPost(db, Number(req.params.id), { preferredPositionId: wanted, createIfMissing: false }); } catch { /* reported by the register */ } }
+        else db.prepare('UPDATE sections SET head_staff_id = NULL WHERE id = ?').run(req.params.id);
+      }
+    }
     audit(req, { action: 'edit', entity: 'sections', entityId: req.params.id, oldValue, newValue: req.body });
 
     const hidden = unitKind === 'administrative' && prev.unit_kind !== 'administrative'
@@ -3458,7 +3598,15 @@ export function commonRoutes() {
 
   router.get('/section-config/sections/:id', requirePermission('settings', 'view'), (req, res) => {
     const db = getDb();
-    const section = db.prepare(`SELECT s.*, d.name AS department_name, hs.full_name AS head_staff_name FROM sections s LEFT JOIN departments d ON d.id = s.department_id LEFT JOIN staff hs ON hs.id = s.head_staff_id WHERE s.id = ?`).get(req.params.id);
+    const section = db.prepare(`SELECT s.*, d.name AS department_name, hs.full_name AS head_staff_name,
+        hp.title AS head_position_title,
+        (SELECT p.id FROM positions p WHERE p.supervises_section_id = s.id AND COALESCE(p.is_active, 1) = 1 ORDER BY p.id LIMIT 1) AS supervising_post_id,
+        (SELECT p.title FROM positions p WHERE p.supervises_section_id = s.id AND COALESCE(p.is_active, 1) = 1 ORDER BY p.id LIMIT 1) AS supervising_post_title
+      FROM sections s
+      LEFT JOIN departments d ON d.id = s.department_id
+      LEFT JOIN staff hs ON hs.id = s.head_staff_id
+      LEFT JOIN positions hp ON hp.id = s.head_position_id
+      WHERE s.id = ?`).get(req.params.id);
     if (!section) return res.status(404).json({ error: 'Unit not found' });
     const services = db.prepare('SELECT id, name, category, is_offered, notes FROM section_services WHERE section_id = ? ORDER BY is_offered DESC, name').all(req.params.id);
     const tests = db.prepare(`SELECT t.id, t.test_code, t.test_name, t.sample_type, t.method_name, t.tat_target_minutes,
@@ -3477,11 +3625,14 @@ export function commonRoutes() {
       LEFT JOIN sections own ON own.id = s.section_id
       WHERE m.section_id = ? AND s.is_active = 1 ORDER BY s.full_name`).all(req.params.id);
     const isAdministrative = (section as any).unit_kind === 'administrative';
+    // A unit that performs no tests has no test menu either — Reception &
+    // Phlebotomy takes the sample and runs none of them. The rows are not
+    // deleted; they are simply not part of what this kind of unit is, and
+    // they come back if the laboratory says it does perform tests after all.
+    const runsTests = !isAdministrative && Number((section as any).performs_tests ?? 1) === 1;
     res.json({
       section, services,
-      // An administrative unit has no test menu. The rows are not deleted —
-      // they are simply not part of what this kind of unit is.
-      tests: isAdministrative ? [] : tests,
+      tests: runsTests ? tests : [],
       equipment, inventory, staff, members,
     });
   });
@@ -3584,6 +3735,12 @@ export function commonRoutes() {
     const db = getDb();
     const section = db.prepare('SELECT department_id FROM sections WHERE id = ?').get(req.params.id) as { department_id: number | null } | undefined;
     if (!section) return res.status(404).json({ error: 'Unit not found' });
+    // A unit that performs no tests keeps no test menu. Saying so here as
+    // well as hiding the tab means an old tab, a stale link or a script
+    // cannot quietly give a phlebotomy room a test it will never run.
+    if (!unitPerformsTests(db, req.params.id)) {
+      return res.status(400).json({ error: 'No tests are performed in this unit, so it keeps no test menu. Turn on "Tests are performed in this unit" on its Profile tab first.' });
+    }
     const deptId = section.department_id;
     const sectionId = Number(req.params.id);
 

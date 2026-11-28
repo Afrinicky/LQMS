@@ -18,6 +18,7 @@ import { requirePermission } from '../middleware/permissions.js';
 import { resolvePermission } from '../services/permissionResolver.js';
 import { audit } from '../services/auditService.js';
 import { appoint, appointmentRegister, setSupervisedUnit, vacate } from '../services/appointments.js';
+import { ensureSupervisingPost, supervisingPostTitle } from '../services/unitPosts.js';
 
 export function appointmentRoutes() {
   const router = Router();
@@ -81,6 +82,37 @@ export function appointmentRoutes() {
       newValue: { positionId: outcome.positionId, staffId: outcome.staffId, summary: outcome.summary },
     });
     res.json(outcome);
+  });
+
+  /**
+   * Give a unit a supervising post, from the register itself.
+   *
+   * A unit created before this release — or one whose post was retired —
+   * shows under "No supervising post", and until now the only way forward was
+   * to leave, create the post by hand on another screen, come back and name
+   * it. The register can do it: a clinical unit gets a post of its own, an
+   * office is offered the post the laboratory already has for it, and either
+   * way the unit becomes appointable without leaving this screen.
+   */
+  router.post('/units/:sectionId/post', requirePermission('settings', 'create'), (req, res) => {
+    const db = getDb();
+    const sectionId = Number(req.params.sectionId);
+    const unit = db.prepare('SELECT id, name FROM sections WHERE id = ?').get(sectionId) as { id: number; name: string } | undefined;
+    if (!unit) return res.status(404).json({ error: 'That unit is not on the register.' });
+    let outcome;
+    try { outcome = ensureSupervisingPost(db, sectionId, { preferredPositionId: req.body?.positionId }); }
+    catch (err) { return res.status(400).json({ error: err instanceof Error ? err.message : 'The post could not be created.' }); }
+    if (!outcome.positionId) return res.status(409).json({ error: outcome.note ?? 'No post could be named for that unit.' });
+    audit(req, {
+      action: outcome.created ? 'create' : 'edit', entity: 'positions', entityId: outcome.positionId,
+      newValue: { title: outcome.title, supervisesSectionId: sectionId },
+    });
+    res.status(201).json({
+      ok: true, positionId: outcome.positionId, title: outcome.title, created: outcome.created,
+      summary: outcome.created
+        ? `"${outcome.title}" was created and now supervises ${unit.name}. Appoint somebody to it.`
+        : `${unit.name} is now supervised by "${outcome.title}".`,
+    });
   });
 
   /**

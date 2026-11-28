@@ -4,6 +4,7 @@ import { getDb } from '../db/database.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { mayActOnUnit } from '../services/unitLeadership.js';
+import { unitPerformsTests } from '../services/unitMembership.js';
 import { audit } from '../services/auditService.js';
 import { generateRecordNumber } from '../utils/recordNumber.js';
 import { parseIntNullable, getStaffIdOrCurrent } from './routeHelpers.js';
@@ -143,6 +144,17 @@ export function iqcRoutes() {
     if (!req.body.materialName) return res.status(400).json({ error: 'Give the control material a name.' });
     if (!req.body.testName) return res.status(400).json({ error: 'Say which test this control is for.' });
     if (!req.body.lotNumber) return res.status(400).json({ error: 'A lot or batch number is required.' });
+    /*
+     * A control belongs to a unit where tests are run.
+     *
+     * Reception & Phlebotomy is a clinical unit that performs no test and
+     * owns no analyser. A control filed against it could never be run, and
+     * the unit would then sit on every quality-control board for ever as a
+     * control that was never performed.
+     */
+    if (!unitPerformsTests(getDb(), req.body?.sectionId)) {
+      return res.status(400).json({ error: 'No tests are performed in that unit, so it keeps no quality control. Choose the unit that runs the test.' });
+    }
 
     const source = req.body.source === 'in_house' ? 'in_house' : 'commercial';
     const controlType = ['quantitative', 'qualitative', 'semi_quantitative', 'culture_sensitivity'].includes(req.body.controlType)

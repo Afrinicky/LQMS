@@ -299,10 +299,17 @@ export type StaffProfile = { staff: { id: number; employee_no?: string; full_nam
 export type DashboardSummary = { documents: number; actionsOpen: number; staff: number; modulesEnabled: number; equipmentItems?: number; inventoryItems?: number; monitoringRecords?: number; safetyIncidents?: number; latestBackup?: string | null };
 export type QmsSummary = { openNCs: { count: number }; openCAPAs: { count: number }; pendingComplaints: { count: number }; highRisks: { count: number }; myAssignedActions: { count: number }; overdueActions: { count: number } };
 export type Permission = { id: number; module_key: string; action: string; label: string };
-export type Section = { id: number; name: string; department_id?: number; unitKind?: 'clinical' | 'administrative'; isPseudo?: number };
+export type Section = { id: number; name: string; department_id?: number; unitKind?: 'clinical' | 'administrative'; isPseudo?: number;
+  /** Does bench work happen here? A reception or phlebotomy unit does not. */
+  performsTests?: number;
+  /** Is this unit rostered on the monthly reassignment memo? */
+  inReassignment?: number };
 export type Location = { id: number; name: string; description?: string; is_active?: number };
 export type SectionConfigRow = { id: number; name: string; code?: string | null; description?: string | null; serviceSummary?: string | null; operatingHours?: string | null; departmentId?: number | null; departmentName?: string | null; headStaffId?: number | null; headStaffName?: string | null; isActive: number; servicesOffered: number; servicesNotOffered: number; testCount: number; equipmentCount: number; inventoryCount: number; staffCount: number;
-  unitKind?: 'clinical' | 'administrative'; isPseudo?: number; serviceModule?: string | null; headPositionId?: number | null; headPositionTitle?: string | null; memberCount?: number };
+  unitKind?: 'clinical' | 'administrative'; isPseudo?: number; serviceModule?: string | null; headPositionId?: number | null; headPositionTitle?: string | null; memberCount?: number;
+  performsTests?: number; inReassignment?: number;
+  /** The post that supervises this unit today, where one is named. */
+  supervisingPostId?: number | null; supervisingPostTitle?: string | null };
 
 /** What an administrative unit does, drawn from the module it belongs to. */
 export type UnitModuleServices = {
@@ -315,7 +322,10 @@ export type SectionTestRow = { id: number; test_code?: string | null; test_name:
 export type SectionEquipmentRow = { id: number; equipment_number: string; name: string; category?: string | null; equipment_class?: string | null; equipment_category?: string | null; equipment_archetype?: string | null; manufacturer?: string | null; model?: string | null; serial_number?: string | null; status: string };
 export type SectionInventoryRow = { id: number; item_code: string; name: string; category?: string | null; quantity: number; unit?: string | null; reorder_level: number; expiry_date?: string | null; status: string };
 export type SectionStaffRow = { id: number; full_name: string; employee_no?: string | null; is_active: number };
-export type SectionConfigDetail = { section: { id: number; name: string; code?: string | null; description?: string | null; service_summary?: string | null; operating_hours?: string | null; department_id?: number | null; department_name?: string | null; head_staff_id?: number | null; head_staff_name?: string | null; is_active: number }; services: SectionServiceRow[]; tests: SectionTestRow[]; equipment: SectionEquipmentRow[]; inventory: SectionInventoryRow[]; staff: SectionStaffRow[];
+export type SectionConfigDetail = { section: { id: number; name: string; code?: string | null; description?: string | null; service_summary?: string | null; operating_hours?: string | null; department_id?: number | null; department_name?: string | null; head_staff_id?: number | null; head_staff_name?: string | null; is_active: number;
+  unit_kind?: 'clinical' | 'administrative'; is_pseudo?: number; service_module?: string | null;
+  performs_tests?: number; in_reassignment?: number; head_position_id?: number | null; head_position_title?: string | null;
+  supervising_post_id?: number | null; supervising_post_title?: string | null }; services: SectionServiceRow[]; tests: SectionTestRow[]; equipment: SectionEquipmentRow[]; inventory: SectionInventoryRow[]; staff: SectionStaffRow[];
   /** People posted here in addition to their own unit. */
   members?: Array<{ id: number; full_name: string; employee_no?: string | null; role: string; source: string; home_unit_name?: string | null }> };
 export type Department = { id: number; name: string; is_active?: number };

@@ -83,10 +83,42 @@ export const TECHNICAL_AUTHORIZATION_LEVELS = ['View only', 'Perform', 'Review',
  * deputisation register covers. A laboratory can change any position's kind in
  * Settings; this is only what a title suggests when one is first created.
  */
+export const OFFICE_TITLE_WORDS =
+  /\b(manager|supervisor|officer|head|director|auditor|co-?ordinator|coordinator|administrator|in[\s-]?charge|incharge|superintendent)\b/;
+
+/**
+ * Grades that happen to contain an office word.
+ *
+ * A house officer is a grade, not an office, and the word inside the title
+ * says otherwise. Everything else is decided by the office word, because the
+ * office word is the post and whatever stands beside it is the DISCIPLINE —
+ * which is the whole reason this used to get "Reception and Phlebotomy Unit
+ * Supervisor" wrong. The grade test ran first and matched "phlebotom" in the
+ * unit's name, so the laboratory's newest supervising post was filed as a
+ * bench grade, never appeared among the appointed posts, and could not be
+ * named as a unit's supervisor. "Internal Auditor" failed the same way, on
+ * "intern".
+ */
+const GRADE_DESPITE_OFFICE_WORD = /\b(house\s*officer|houseman|medical\s*student|national\s*service)\b/;
+
+const GRADE_TITLE_WORDS =
+  /\b(scientist|technician|technologist|assistant|intern|student|trainee|phlebotomist|attendant|orderly|aide|porter|cleaner)\b/;
+
 export function isCorePositionTitle(title: string): boolean {
-  const t = title.toLowerCase();
-  if (/scientist|technician|technologist|assistant|intern|student|trainee|phlebotom|attendant|orderly|aide/.test(t)) return false;
-  return /manager|supervisor|officer|head|director|auditor|coordinator|administrator/.test(t);
+  const t = String(title ?? '').toLowerCase();
+  // An office word wins over a grade word, because the grade word is nearly
+  // always the unit or discipline the post is over rather than the post.
+  if (GRADE_DESPITE_OFFICE_WORD.test(t)) return false;
+  if (OFFICE_TITLE_WORDS.test(t)) return true;
+  return false;
+}
+
+/** Does this title read as a bench grade rather than a post? */
+export function isGradeTitle(title: string): boolean {
+  const t = String(title ?? '').toLowerCase();
+  if (GRADE_DESPITE_OFFICE_WORD.test(t)) return true;
+  if (OFFICE_TITLE_WORDS.test(t)) return false;
+  return GRADE_TITLE_WORDS.test(t);
 }
 
 /**
@@ -100,7 +132,7 @@ export function isCorePositionTitle(title: string): boolean {
  * somebody is appointed to.
  */
 export const DEFAULT_POSITIONS = [
-  'Laboratory Manager', 'Deputy Laboratory Manager', 'Quality Manager', 'Quality Team Member', 'Secretary', 'Safety Manager',
+  'Laboratory Manager', 'Deputy Laboratory Manager', 'Quality Manager', 'Secretary', 'Safety Manager',
   'Blood Bank Unit Supervisor', 'Microbiology Unit Supervisor', 'Biochemistry Unit Supervisor', 'Haematology Unit Supervisor',
   'Stores Officer', 'Customer Service Officer', 'POCT Officer',
   'System Administrator', 'Data Officer'

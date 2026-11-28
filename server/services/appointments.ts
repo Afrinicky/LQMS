@@ -43,6 +43,7 @@
  */
 import { parseIntNullable } from '../routes/routeHelpers.js';
 import { addUnitMembership, isClinicalUnit, removeUnitMembership, setClinicalUnit } from './unitMembership.js';
+import { suggestedHeadPost, supervisingPostTitle } from './unitPosts.js';
 
 type DB = any;
 
@@ -301,16 +302,35 @@ export function setSupervisedUnit(db: DB, positionId: unknown, sectionId: unknow
   const position = db.prepare('SELECT id, title FROM positions WHERE id = ?').get(post) as any;
   if (!position) return { ok: false, status: 404, error: 'That post is not on the register.' };
 
+  /*
+   * One post per unit — and a vacant one steps aside.
+   *
+   * Every unit is now created with a supervising post of its own, so a
+   * laboratory that would rather use a post of its own naming would have
+   * been refused for the whole life of the unit and told to "change that one
+   * first" with no way to do it. A post that is VACANT is therefore released
+   * and the new one takes the unit: nothing changes hands, because nobody
+   * held it. A post with a HOLDER is still refused, because moving the unit
+   * away from them would change who runs it without anybody saying so — that
+   * is an appointment, and it is made deliberately.
+   */
+  let released: string | null = null;
   if (unit) {
     const section = db.prepare('SELECT id, name FROM sections WHERE id = ?').get(unit) as any;
     if (!section) return { ok: false, status: 404, error: 'That unit is not on the register.' };
     const taken = db.prepare(`SELECT id, title FROM positions
         WHERE supervises_section_id = ? AND id != ? AND COALESCE(is_active, 1) = 1`).get(unit, post) as any;
     if (taken) {
-      return {
-        ok: false, status: 409,
-        error: `${section.name} is already supervised by ${taken.title}. A unit has one supervising post; change that one first.`,
-      };
+      if (holderOf(db, Number(taken.id)) !== null) {
+        return {
+          ok: false, status: 409,
+          error: `${section.name} is already supervised by ${taken.title}, which ${staffName(db, holderOf(db, Number(taken.id)))} holds.`
+            + ' End that appointment first, or appoint to that post instead.',
+        };
+      }
+      released = String(taken.title);
+      db.prepare('UPDATE positions SET supervises_section_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(Number(taken.id));
     }
   }
 
@@ -320,9 +340,15 @@ export function setSupervisedUnit(db: DB, positionId: unknown, sectionId: unknow
     if (unit) {
       const holder = holderOf(db, post);
       db.prepare('UPDATE sections SET head_staff_id = ? WHERE id = ?').run(holder, unit);
+      db.prepare('UPDATE sections SET head_position_id = ? WHERE id = ?').run(post, unit);
     }
   })();
-  return { ok: true };
+  return {
+    ok: true,
+    summary: released
+      ? `${position.title} now supervises that unit. ${released} was vacant and no longer supervises it.`
+      : undefined,
+  };
 }
 
 /* ============================================================================
@@ -372,6 +398,15 @@ export interface AppointmentUnit {
   /** Who is in charge today: the stand-in if there is one, else the holder. */
   inChargeStaffId: number | null;
   inChargeName: string | null;
+  /**
+   * For a unit with no supervising post: the post the register would give it.
+   *
+   * Named here so the screen can offer it in one click rather than sending
+   * somebody away to type a title on another screen and come back.
+   */
+  suggestedPostTitle: string | null;
+  /** An existing post that would head this office, where one fits. */
+  suggestedPostId: number | null;
 }
 
 /** A stand-in appointment, whether in force, still to start or finished. */
@@ -439,11 +474,12 @@ export function appointmentRegister(db: DB): {
         WHERE status = 'active' AND end_date < date('now')`).run();
   } catch { /* the in-force test below does not rely on it having run */ }
 
-  const units = (db.prepare(`SELECT s.id, s.name, s.head_staff_id, d.name AS department_name
+  const units = (db.prepare(`SELECT s.id, s.name, s.head_staff_id, s.unit_kind, d.name AS department_name
       FROM sections s LEFT JOIN departments d ON d.id = s.department_id
       WHERE s.is_active = 1 ORDER BY d.name, s.name`).all() as any[])
     .map(unit => {
       const post = posts.find(p => p.supervisesSectionId === Number(unit.id) && p.isActive) ?? null;
+      const suggested = post ? null : suggestedHeadPost(db, unit.name);
       const acting = db.prepare(`SELECT a.id, a.acting_staff_id, a.start_date, a.end_date, a.reason, st.full_name
           FROM acting_unit_heads a
           JOIN staff st ON st.id = a.acting_staff_id
@@ -463,6 +499,8 @@ export function appointmentRegister(db: DB): {
         actingReason: acting?.reason ?? null,
         inChargeStaffId: acting?.acting_staff_id ?? post?.holder?.staffId ?? null,
         inChargeName: acting?.full_name ?? post?.holder?.name ?? null,
+        suggestedPostTitle: post ? null : (suggested?.title ?? supervisingPostTitle(unit.name, unit.unit_kind)),
+        suggestedPostId: suggested?.id ?? null,
       } as AppointmentUnit;
     });
 

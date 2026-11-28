@@ -69,6 +69,30 @@ export function isClinicalUnit(db: DB, sectionId: unknown): boolean {
   return unitKindOf(db, sectionId) === 'clinical';
 }
 
+/**
+ * Are tests run in this unit?
+ *
+ * Not every clinical unit runs them. Reception & Phlebotomy is on the
+ * clinical side, takes the samples and performs no test at all: it keeps no
+ * test menu, owns no analyser, and can produce neither a control result nor
+ * a calibration record. Everything diagnostic asks this before expecting any
+ * of that from a unit, so a unit that runs nothing stops reading as a gap.
+ *
+ * Unknown units answer `true`, because the safe default for an expectation is
+ * to keep it rather than silently drop it.
+ */
+export function unitPerformsTests(db: DB, sectionId: unknown): boolean {
+  const id = num(sectionId);
+  if (!id) return true;
+  let row: { kind: string | null; performs: number | null } | undefined;
+  try {
+    row = db.prepare('SELECT unit_kind AS kind, performs_tests AS performs FROM sections WHERE id = ?').get(id) as any;
+  } catch { return true; }   // a build without the column expects tests everywhere
+  if (!row) return true;
+  if (row.kind === 'administrative') return false;
+  return row.performs === null || row.performs === undefined ? true : Number(row.performs) === 1;
+}
+
 /* ==========================================================================
    The clinical unit — the single writer
    ========================================================================== */
@@ -228,7 +252,26 @@ export function applyMemoToRegister(db: DB, scheduleId: unknown, actorUserId?: n
     add(row.supervisor_staff_id);
     add(row.deputy_staff_id);
     try { for (const m of JSON.parse(row.member_ids || '[]')) add(m); } catch { /* a malformed list must not stop the rest */ }
+    /*
+     * An office on the memo is an ADDITIONAL posting, not a move.
+     *
+     * A laboratory may roster the Stores beside the benches, and the person
+     * on the Stores this month is still a haematologist — their clinical
+     * unit does not change. `setClinicalUnit` rightly refuses an
+     * administrative unit, which until now meant those rows published and
+     * did nothing at all; they add a membership instead.
+     */
+    const administrative = unitKindOf(db, row.section_id) === 'administrative';
     for (const staffId of ids) {
+      if (administrative) {
+        const outcome = addUnitMembership(db, {
+          staffId, sectionId: row.section_id, actorUserId,
+          role: Number(row.supervisor_staff_id ?? 0) === staffId ? 'head' : 'member',
+          source: 'unit reassignment',
+        });
+        if (outcome.ok) moved++;
+        continue;
+      }
       const result = setClinicalUnit(db, {
         staffId, sectionId: row.section_id, actorUserId,
         source: 'unit reassignment', syncMemo: false,

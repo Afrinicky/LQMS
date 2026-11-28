@@ -107,7 +107,12 @@ body{font-family:Arial,Helvetica,sans-serif;color:#111;padding:10px 14px;margin:
 /* Grid fills the sheet: tall rows + readable type, all as selectable text. */
 table.grid{border-collapse:collapse;width:100%;table-layout:fixed}
 table.grid th,table.grid td{border:1px solid #444;text-align:center;font-size:12px;padding:2px 1px;overflow:hidden;white-space:nowrap;height:30px}
-table.grid td.name,table.grid th.name{text-align:left;font-weight:bold;font-family:'Courier New',monospace;font-size:11px;padding:2px 5px;width:120px;white-space:nowrap}
+/* The name column is sized from the longest name on the roster (see colW
+   below) and never clips: a roster that prints "BENEDICT ODEI-BAW" instead of
+   the person's name is not a record of who was on duty. Overflow is visible
+   and the text may fall to a second line on the few names that are longer
+   than the measured column, which keeps every character on the page. */
+table.grid td.name,table.grid th.name{text-align:left;font-weight:bold;font-family:'Courier New',monospace;font-size:11px;padding:2px 5px;white-space:normal;overflow:visible;overflow-wrap:break-word;line-height:1.15}
 table.grid .hdr{background:#c85a2a;color:#fff;font-weight:bold}
 table.grid .hdr-wknd{background:#a8471f;color:#fff;font-weight:bold}
 table.grid .monthcell{background:#fff;color:#c85a2a;font-weight:bold;font-style:italic;font-size:12px;text-align:left;padding-left:6px}
@@ -130,6 +135,26 @@ ${headHtml}
 ${bodyHtml}
 <div class="footer">SECH_LIMS by Nickland · Generated ${new Date().toISOString().slice(0, 19).replace('T', ' ')} · Prepared for posting in the laboratory.</div>
 </body></html>`;
+}
+
+/**
+ * How wide the NAMES column has to be for every name to print in full.
+ *
+ * The column was a flat 120px with `overflow:hidden`, so a roster posted on
+ * the laboratory wall read "BENEDICT ODEI-BAW", "BRIGHT ATTAH-MENS" and
+ * "STEPHEN APPIAH-KA" — the people on duty, identifiable only by guesswork.
+ * It is measured from the longest name instead, in the monospaced face the
+ * column actually prints in, and bounded so the day columns stay legible on
+ * one A4 landscape sheet: never narrower than the old column, never wide
+ * enough to squeeze a month of days off the page.
+ */
+const NAME_COL_MIN = 120;
+const NAME_COL_MAX = 250;
+function nameColumnWidth(names: Array<string | null | undefined>): number {
+  // 'Courier New' at 11px advances 0.6em per character; 12px of horizontal
+  // padding and the two borders are added on top.
+  const longest = names.reduce((n, name) => Math.max(n, String(name ?? '').length), 0);
+  return Math.min(NAME_COL_MAX, Math.max(NAME_COL_MIN, Math.ceil(longest * 6.7) + 14));
 }
 
 function mastheadHtml(h: ReturnType<typeof labHeader>, orgLines: string, docTitle: string): string {
@@ -260,8 +285,24 @@ export function schedulingRoutes() {
       if (!req.body.title && src.title) db.prepare('UPDATE duty_rosters SET title = ? WHERE id = ?').run(src.title, rosterId);
       if (!(Array.isArray(req.body.shiftCodes) && req.body.shiftCodes.length) && src.shift_codes) db.prepare('UPDATE duty_rosters SET shift_codes = ? WHERE id = ?').run(src.shift_codes, rosterId);
     } else {
-      // Fresh roster: seed one row per active staff member, in register order.
-      const staff = db.prepare("SELECT id FROM staff WHERE is_active = 1 ORDER BY full_name").all() as Array<{ id: number }>;
+      /*
+       * Fresh roster: the staff it covers.
+       *
+       * Every active member of staff, in register order, unless the person
+       * creating it named the ones it is for. A laboratory that rosters one
+       * unit at a time had to create the whole establishment and delete the
+       * rows it did not want, which is thirty deletions to build a roster of
+       * five. `staffIds` is taken in the order it is given, so the order
+       * chosen on the form is the order on the sheet.
+       */
+      const chosen = Array.isArray(req.body.staffIds)
+        ? req.body.staffIds.map((value: unknown) => parseIntNullable(value)).filter((value: number | null) => value !== null)
+        : null;
+      const staff = chosen && chosen.length
+        ? (chosen as number[])
+          .map(id => db.prepare('SELECT id FROM staff WHERE id = ?').get(id) as { id: number } | undefined)
+          .filter((row): row is { id: number } => Boolean(row))
+        : db.prepare("SELECT id FROM staff WHERE is_active = 1 ORDER BY full_name").all() as Array<{ id: number }>;
       staff.forEach((s, i) => insRow.run(rosterId, s.id, null, i + 1));
     }
     audit(req, { action: 'create', entity: 'duty_rosters', entityId: rosterId, newValue: { rosterNumber, month, copyFromId } });
@@ -319,6 +360,34 @@ export function schedulingRoutes() {
       .run(req.params.id, parseIntNullable(req.body.staffId), req.body.label || null, order);
     res.status(201).json({ id: Number(r.lastInsertRowid) });
   });
+  /**
+   * The order of the rows, settled in one call.
+   *
+   * Sending the whole order at once rather than a display number per row:
+   * two rows swapping places is one intention, and writing it as two
+   * independent edits leaves the roster briefly holding two rows with the
+   * same number — which is exactly when somebody's browser reloads.
+   */
+  router.post('/duty-rosters/:id/rows/order', requirePermission('personnel.rosters', 'edit'), (req, res) => {
+    const db = getDb();
+    if (!db.prepare('SELECT id FROM duty_rosters WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Roster not found' });
+    const order = Array.isArray(req.body.rowIds)
+      ? req.body.rowIds.map((value: unknown) => parseIntNullable(value)).filter((value: number | null) => value !== null) as number[]
+      : [];
+    if (order.length === 0) return res.status(400).json({ error: 'Give the rows in the order they should appear.' });
+    const own = new Set((db.prepare('SELECT id FROM duty_roster_rows WHERE roster_id = ?').all(req.params.id) as Array<{ id: number }>).map(r => r.id));
+    const set = db.prepare('UPDATE duty_roster_rows SET display_order = ? WHERE id = ? AND roster_id = ?');
+    let position = 0;
+    db.transaction(() => {
+      // Only this roster's rows, and anything left out keeps its place at the
+      // end rather than jumping to the top on a partial list.
+      for (const rowId of order) { if (own.has(rowId)) set.run(++position, rowId, req.params.id); }
+      for (const rowId of own) { if (!order.includes(rowId)) set.run(++position, rowId, req.params.id); }
+    })();
+    audit(req, { action: 'edit', entity: 'duty_rosters', entityId: req.params.id, newValue: { rowOrder: order } });
+    res.json({ ok: true, count: position });
+  });
+
   router.put('/duty-roster-rows/:rowId', requirePermission('personnel.rosters', 'edit'), (req, res) => {
     const db = getDb();
     const ex = db.prepare('SELECT * FROM duty_roster_rows WHERE id = ?').get(req.params.rowId) as any;
@@ -397,7 +466,10 @@ export function schedulingRoutes() {
 
     let bodyRows = '';
     for (const row of roster.rows) {
-      const name = row.staff_id ? row.staff_name : (row.label || '');
+      // A row's own label is what the sheet prints, where one is given: a
+      // laboratory writes "B. ODEI-BAWUAH (Blood Bank)" on the roster without
+      // renaming the person on the staff register.
+      const name = row.label || (row.staff_id ? row.staff_name : '');
       let tds = '';
       let d = 1;
       while (d <= mm.days) {
@@ -420,7 +492,8 @@ export function schedulingRoutes() {
       bodyRows += `<tr><td class="name">${escHtml(name)}</td>${tds}</tr>`;
     }
 
-    const colW = `<colgroup><col style="width:120px"/>${dayNums.map(() => '<col/>').join('')}</colgroup>`;
+    const nameW = nameColumnWidth(roster.rows.map((r: any) => r.label || (r.staff_id ? r.staff_name : '')));
+    const colW = `<colgroup><col style="width:${nameW}px"/>${dayNums.map(() => '<col/>').join('')}</colgroup>`;
     const table = `<table class="grid">${colW}<thead>${head1}${head2}</thead><tbody>${bodyRows}</tbody></table>`;
 
     // legend from enabled codes actually in the catalogue
@@ -919,7 +992,8 @@ export function schedulingRoutes() {
       }
       bodyRows += `<tr><td class="name">${escHtml(name)}</td>${tds}</tr>`;
     }
-    const colW = `<colgroup><col style="width:120px"/>${dayNums.map(() => '<col/>').join('')}</colgroup>`;
+    const nameW = nameColumnWidth(bs.rows.map((r: any) => r.label || (r.staff_id ? r.staff_name : '')));
+    const colW = `<colgroup><col style="width:${nameW}px"/>${dayNums.map(() => '<col/>').join('')}</colgroup>`;
     const table = `<table class="grid">${colW}<thead><tr>${head1}</tr><tr>${head2}</tr></thead><tbody>${bodyRows}</tbody></table>`;
     const legend = bs.benches.length ? `<div class="legend">${bs.benches.map((b: any) => `<span><b>${escHtml(b.code || b.name)}</b>: ${escHtml(b.name)}</span>`).join('')}</div>` : '';
     const orgLines = escHtml(h.org) + (h.facility ? `<br/>${escHtml(h.facility)}` : '');

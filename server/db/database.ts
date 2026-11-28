@@ -9,6 +9,7 @@ import { DECON_FRAMEWORKS } from '../../shared/constants/routineWork.js';
 import { seedCompetencyFrameworks } from './seedCompetency.js';
 import { seedOrientationFrameworks } from './seedOrientation.js';
 import { seedSupplierEvaluationFrameworks } from './seedSupplierEvaluation.js';
+import { backfillSupervisingPosts } from '../services/unitPosts.js';
 import {
   PRIMARY_ROLES, matchPrimaryRole, primaryRoleByName, isBenchGradeTitle,
 } from '../../shared/constants/roles.js';
@@ -273,15 +274,21 @@ CREATE TABLE IF NOT EXISTS dennis_settings (id INTEGER PRIMARY KEY AUTOINCREMENT
     // classified once, from their title; after that it is the laboratory's own.
     if (positionColumns.length > 0 && !positionColumns.some(c => c.name === 'is_core')) {
       database.exec('ALTER TABLE positions ADD COLUMN is_core INTEGER NOT NULL DEFAULT 0');
-      database.exec(`UPDATE positions SET is_core = 1 WHERE
-        title LIKE '%manager%' OR title LIKE '%supervisor%' OR title LIKE '%officer%'
-        OR title LIKE '%head%' OR title LIKE '%director%' OR title LIKE '%auditor%'
-        OR title LIKE '%coordinator%' OR title LIKE '%administrator%'`);
+      // The grade pass runs FIRST and the office pass second, because the
+      // office word is the post and the grade word beside it is nearly always
+      // the discipline the post is over. Run the other way round — as this
+      // did — "Phlebotomy Unit Supervisor" matched '%phlebotom%' and was filed
+      // as a bench grade, and so was "Internal Auditor", on '%intern%'.
       database.exec(`UPDATE positions SET is_core = 0 WHERE
         title LIKE '%scientist%' OR title LIKE '%technician%' OR title LIKE '%technologist%'
         OR title LIKE '%assistant%' OR title LIKE '%intern%' OR title LIKE '%student%'
         OR title LIKE '%trainee%' OR title LIKE '%phlebotom%' OR title LIKE '%attendant%'
         OR title LIKE '%orderly%' OR title LIKE '%aide%'`);
+      database.exec(`UPDATE positions SET is_core = 1 WHERE
+        (title LIKE '%manager%' OR title LIKE '%supervisor%' OR title LIKE '%officer%'
+        OR title LIKE '%head%' OR title LIKE '%director%' OR title LIKE '%auditor%'
+        OR title LIKE '%coordinator%' OR title LIKE '%administrator%')
+        AND title NOT LIKE '%house officer%' AND title NOT LIKE '%houseman%'`);
     }
 
     // Fold whatever a laboratory had configured under the old "Position" tab
@@ -9281,27 +9288,96 @@ function migratePrimaryRoles(database: Database.Database) {
       .run(role.cadre, roleId, role.cadre);
   }
 
-  // ── 7. A login account works under its holder's grade ────────────────────
-  // The account role and the grade are one field now, so an account linked to a
-  // classified staff member follows it — unless the account is an
-  // administrator, which is never demoted by anything (that is how a laboratory
-  // locks itself out of its own access control).
+  /*
+   * ── 7. A login account works under its holder's grade ────────────────────
+   *
+   * The account role and the grade are ONE value, so an account linked to a
+   * classified staff member follows it. The test used to require the account
+   * to already hold a primary role, which left exactly the broken case
+   * broken: an account parked on a position profile by an older build was
+   * never corrected, and the register and the login then disagreed for good
+   * — which is what the laboratory reported. Every account but the
+   * administrator's follows the register now.
+   *
+   * The administrator is never demoted by anything. That is how a laboratory
+   * locks itself out of its own access control.
+   */
   database.exec(`
     UPDATE users SET role_id = (SELECT s.primary_role_id FROM staff s WHERE s.id = users.staff_id)
     WHERE staff_id IS NOT NULL
       AND (SELECT s.primary_role_id FROM staff s WHERE s.id = users.staff_id) IS NOT NULL
-      AND role_id IN (SELECT id FROM roles WHERE kind = 'primary' AND is_administrator = 0)
+      AND role_id NOT IN (SELECT id FROM roles WHERE is_administrator = 1)
       AND role_id <> (SELECT s.primary_role_id FROM staff s WHERE s.id = users.staff_id)
   `);
 
-  if (convertedHolders || backfilled || removedPositions.length) {
+  /*
+   * ── 8. One name, one lane ────────────────────────────────────────────────
+   *
+   * The roles list had grown three kinds of row that should not be in it:
+   *
+   *   · "<Post> (from position)" — profiles carried over when the old
+   *     Position tab was folded into access control. They were a safety net
+   *     for that upgrade and are only clutter now.
+   *   · Grades that had also been created as position profiles, so
+   *     "Biomedical Scientist" appeared beside "Medical Laboratory
+   *     Scientist" and nobody could say which was which.
+   *   · "Quality Team Member", which existed as BOTH a post and a profile.
+   *
+   * Each is removed, and anything pointing at it is moved first: an account
+   * on one goes to its holder's grade, a post mapped to one is unmapped. A
+   * row that something still depends on is left alone and reported rather
+   * than deleted out from under a laboratory.
+   */
+  const retiredRoles: string[] = [];
+  const retiredPosts: string[] = [];
+  try {
+    // 8a. "Quality Team Member" is no longer a post.
+    for (const post of database.prepare("SELECT id, title FROM positions WHERE title = 'Quality Team Member' COLLATE NOCASE")
+      .all() as Array<{ id: number; title: string }>) {
+      database.prepare("UPDATE staff_position_assignments SET is_active = 0, ends_at = CURRENT_TIMESTAMP WHERE position_id = ? AND is_active = 1").run(post.id);
+      database.prepare('UPDATE positions SET reports_to_position_id = NULL WHERE reports_to_position_id = ?').run(post.id);
+      database.prepare('DELETE FROM staff_position_assignments WHERE position_id = ?').run(post.id);
+      try { database.prepare('DELETE FROM positions WHERE id = ?').run(post.id); retiredPosts.push(post.title); }
+      catch { database.prepare('UPDATE positions SET is_active = 0 WHERE id = ?').run(post.id); }
+    }
+
+    // 8b. An account on a position profile goes back to its holder's grade.
+    database.exec(`
+      UPDATE users SET role_id = (SELECT s.primary_role_id FROM staff s WHERE s.id = users.staff_id)
+      WHERE staff_id IS NOT NULL
+        AND (SELECT s.primary_role_id FROM staff s WHERE s.id = users.staff_id) IS NOT NULL
+        AND role_id IN (SELECT id FROM roles WHERE IFNULL(kind, 'position') <> 'primary' AND is_administrator = 0)
+    `);
+
+    // 8c. The rows themselves, where nothing is left pointing at them.
+    const doomed = (database.prepare(`SELECT id, name FROM roles
+        WHERE is_administrator = 0 AND IFNULL(kind, 'position') <> 'primary'`)
+      .all() as Array<{ id: number; name: string }>)
+      .filter(r => /\(from position\)\s*$/i.test(r.name)
+        || /^quality\s*team\s*member$/i.test(r.name.trim())
+        || isBenchGradeTitle(r.name));
+    for (const role of doomed) {
+      const held = (database.prepare('SELECT COUNT(*) AS n FROM users WHERE role_id = ?').get(role.id) as { n: number }).n;
+      const graded = (database.prepare('SELECT COUNT(*) AS n FROM staff WHERE primary_role_id = ?').get(role.id) as { n: number }).n;
+      if (held > 0 || graded > 0) continue;        // somebody still depends on it; leave it and say nothing false
+      database.prepare('UPDATE positions SET access_profile_role_id = NULL WHERE access_profile_role_id = ?').run(role.id);
+      try { database.prepare('UPDATE approval_route_steps SET role_id = NULL WHERE role_id = ?').run(role.id); }
+      catch { /* a build without approval routes has nothing to clear */ }
+      database.prepare('DELETE FROM role_permissions WHERE role_id = ?').run(role.id);
+      try { database.prepare('DELETE FROM roles WHERE id = ?').run(role.id); retiredRoles.push(role.name); }
+      catch { /* something unforeseen still points at it: leave it in place */ }
+    }
+  } catch { /* the lanes matter more than the tidying; never fail the start-up */ }
+
+  if (convertedHolders || backfilled || removedPositions.length || retiredRoles.length || retiredPosts.length) {
     try {
       database.prepare('INSERT INTO audit_logs (actor_user_id, action, entity, new_value) VALUES (NULL, ?, ?, ?)')
         .run('primary_roles_migrated', 'roles', JSON.stringify({
-          convertedHolders, backfilled, removedPositions,
+          convertedHolders, backfilled, removedPositions, retiredRoles, retiredPosts,
         }));
     } catch { /* the migration matters, the note about it does not */ }
-    console.log(`[migrate] primary roles: ${backfilled} staff classified, ${convertedHolders} from a bench post, ${removedPositions.length} bench position(s) removed`);
+    console.log(`[migrate] primary roles: ${backfilled} staff classified, ${convertedHolders} from a bench post, `
+      + `${removedPositions.length + retiredPosts.length} position(s) removed, ${retiredRoles.length} duplicate profile(s) retired`);
   }
 }
 
@@ -9442,6 +9518,36 @@ function migrateUnitMembership(database: Database.Database) {
   if (!sectionCols.has('service_module')) {
     database.exec('ALTER TABLE sections ADD COLUMN service_module TEXT');
   }
+  /*
+   * Does this unit perform tests?
+   *
+   * Not every clinical unit does. Reception & Phlebotomy is on the clinical
+   * side of the laboratory, takes the samples and runs none of them — it
+   * keeps no test menu, owns no analyser, and can produce neither internal
+   * quality control nor a calibration record. Holding it to those was asking
+   * a unit for evidence it can never have, and every coverage figure in the
+   * system counted it as a gap. Everything that exists today does perform
+   * tests, which is what a section has always meant here; the laboratory says
+   * otherwise on the unit's own page.
+   */
+  if (!sectionCols.has('performs_tests')) {
+    database.exec('ALTER TABLE sections ADD COLUMN performs_tests INTEGER NOT NULL DEFAULT 1');
+    try { database.exec("UPDATE sections SET performs_tests = 0 WHERE unit_kind = 'administrative'"); }
+    catch { /* nothing classified yet */ }
+  }
+  /*
+   * Does this unit appear on the monthly reassignment memo?
+   *
+   * The memo rosters the benches, and a laboratory sometimes rosters an
+   * office beside them — the Stores, or a front desk that is staffed on a
+   * rota. Most pseudo units are not rostered at all, so this is opt-in for
+   * them and always on for a clinical unit.
+   */
+  if (!sectionCols.has('in_reassignment')) {
+    database.exec('ALTER TABLE sections ADD COLUMN in_reassignment INTEGER NOT NULL DEFAULT 0');
+    try { database.exec("UPDATE sections SET in_reassignment = 1 WHERE IFNULL(unit_kind, 'clinical') = 'clinical'"); }
+    catch { /* nothing classified yet */ }
+  }
 
   // ── 2. The administrative units, and the post that heads each ────────────
   // Created as pseudo units: they are appointments first and places second.
@@ -9501,6 +9607,21 @@ function migrateUnitMembership(database: Database.Database) {
     }
   }
 
+  /*
+   * Now that every unit is classified, settle the two per-unit answers.
+   *
+   * They cannot be settled where the columns are added: on a brand-new
+   * database that runs before a single unit exists, and the offices above are
+   * created a few lines later. An office performs no test and is not rostered
+   * on the reassignment memo unless the laboratory says so; a clinical unit
+   * does and is. Only rows still holding the column default are touched, so a
+   * laboratory that has answered either question keeps its answer.
+   */
+  try {
+    database.exec("UPDATE sections SET performs_tests = 0 WHERE unit_kind = 'administrative' AND performs_tests = 1");
+    database.exec("UPDATE sections SET in_reassignment = 1 WHERE IFNULL(unit_kind, 'clinical') = 'clinical' AND in_reassignment = 0");
+  } catch { /* an older database without the columns simply has nothing to settle */ }
+
   // ── 3. Additional unit memberships ───────────────────────────────────────
   // The clinical unit stays on `staff.section_id`. This table is only ever the
   // ADDITIONAL units — which in practice means the administrative ones — so
@@ -9544,6 +9665,30 @@ function migrateUnitMembership(database: Database.Database) {
     database.exec('ALTER TABLE sections ADD COLUMN head_position_id INTEGER REFERENCES positions(id)');
   }
   linkAdministrativeUnitHeads(database);
+
+  /*
+   * ── 5b. And every other unit gets one too ───────────────────────────────
+   *
+   * The five offices above were linked by name; nothing did the same for the
+   * units a laboratory adds itself. A unit with no supervising post cannot be
+   * given a supervisor at all — the Appointments register has nothing to
+   * appoint anybody to — so a laboratory that added, say, Reception &
+   * Phlebotomy found it listed under "No supervising post" with no way
+   * forward from that screen. Each one is given a post here, once; a unit
+   * that already has one is left exactly as it is.
+   */
+  try {
+    /*
+     * Not on a brand-new database, where this runs before a single post
+     * exists — the seed creates them. Backfilling here would give the Quality
+     * Office a freshly invented "Quality Officer" instead of the Quality
+     * Manager it is meant to draw its head from, and the office would then be
+     * supervised, so nothing would ever correct it. The seed calls this again
+     * once the default posts are in.
+     */
+    const anyPost = database.prepare('SELECT COUNT(*) AS n FROM positions').get() as { n: number };
+    if (Number(anyPost?.n ?? 0) > 0) backfillSupervisingPosts(database);
+  } catch { /* a laboratory can still name each post by hand on the Appointments tab */ }
 
   // ── 6. The free-text unit column becomes derived ─────────────────────────
   // This is the column that kept printing the unit somebody had left. It is

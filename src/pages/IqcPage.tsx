@@ -200,7 +200,11 @@ function useLookups() {
     // settings rights, so a unit head defining a control for their own bench
     // got an empty dropdown and saved a control with no unit on it. A control
     // with no unit never reaches anybody's board.
-    api<{ mine: number | null; sections: Array<Section & { isMine?: boolean }> }>('/sections/options')
+    // `testing=1`: only the units where tests are actually run. A reception
+    // or phlebotomy unit is clinical and runs nothing — it owns no analyser
+    // and can never produce a control result — so offering it here would only
+    // let somebody file a control that nobody could ever complete.
+    api<{ mine: number | null; sections: Array<Section & { isMine?: boolean }> }>('/sections/options?testing=1')
       .then(r => { setSections(r.sections); setMySectionId(r.mine ?? null); })
       .catch(() => setSections([]));
     api<Staff[]>('/staff').then(setStaff).catch(() => setStaff([]));

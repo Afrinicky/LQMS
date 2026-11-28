@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, ArrowRightLeft, CalendarClock, Loader2, Printer, ShieldCheck, UserMinus, Users, X,
+  AlertTriangle, ArrowRightLeft, CalendarClock, Loader2, Plus, Printer, ShieldCheck, UserMinus, Users, X,
 } from 'lucide-react';
 import { api, errorText, API_BASE, getToken } from '../../services/api';
 import { Notice } from '../ui/Feedback';
@@ -48,6 +48,7 @@ type Unit = {
   actingId: number | null; actingStaffId: number | null; actingName: string | null;
   actingFrom: string | null; actingUntil: string | null; actingReason: string | null;
   inChargeStaffId: number | null; inChargeName: string | null;
+  suggestedPostTitle: string | null; suggestedPostId: number | null;
 };
 
 type Acting = {
@@ -107,6 +108,21 @@ export default function Appointments() {
       method: 'POST', body: JSON.stringify({ positionId: post.id, staffId }),
     }), 'The appointment has ended.');
   };
+
+  /**
+   * Give a unit a supervising post it has never had.
+   *
+   * A unit with no post cannot be given a supervisor at all, and the only way
+   * out of that used to be to leave this screen, type a post title on the
+   * Positions list and come back. One button now does it: a clinical unit
+   * gets a post of its own, an office is attached to the post the laboratory
+   * already has for it.
+   */
+  const createPost = (unit: Unit) => void act(
+    () => api<{ summary?: string }>(`/appointments/units/${unit.id}/post`, {
+      method: 'POST', body: JSON.stringify({ positionId: unit.suggestedPostId ?? undefined }),
+    }),
+    `${unit.name} now has a supervising post.`);
 
   const supervise = (post: Post, sectionId: string) => void act(
     () => api(`/appointments/posts/${post.id}/supervises`, {
@@ -230,13 +246,21 @@ export default function Appointments() {
                         <td>
                           {unit.postTitle ?? (
                             may.appoint ? (
-                              <select defaultValue="" disabled={busy} className="appt-inline"
-                                onChange={e => { const id = e.target.value; e.target.value = ''; if (id) supervise(offices.find(p => p.id === Number(id))!, String(unit.id)); }}>
-                                <option value="">Name the supervising post…</option>
-                                {offices.filter(p => !p.supervisesSectionId).map(p => (
-                                  <option key={p.id} value={p.id}>{p.title}</option>
-                                ))}
-                              </select>
+                              <div className="appt-nopost">
+                                <button type="button" className="btn ghost" disabled={busy} onClick={() => createPost(unit)}
+                                  title={unit.suggestedPostId
+                                    ? `Make "${unit.suggestedPostTitle}" supervise this unit`
+                                    : `Create "${unit.suggestedPostTitle}"`}>
+                                  <Plus size={12} /> {unit.suggestedPostId ? `Use ${unit.suggestedPostTitle}` : `Create ${unit.suggestedPostTitle}`}
+                                </button>
+                                <select defaultValue="" disabled={busy} className="appt-inline"
+                                  onChange={e => { const id = e.target.value; e.target.value = ''; if (id) supervise(offices.find(p => p.id === Number(id))!, String(unit.id)); }}>
+                                  <option value="">…or name an existing post</option>
+                                  {offices.filter(p => !p.supervisesSectionId).map(p => (
+                                    <option key={p.id} value={p.id}>{p.title}</option>
+                                  ))}
+                                </select>
+                              </div>
                             ) : <span className="muted">None named</span>
                           )}
                         </td>
@@ -282,7 +306,7 @@ export default function Appointments() {
           {counts.unposted > 0 && (
             <p className="appt-note muted">
               {counts.unposted} unit(s) have no supervising post named. Until one is, nothing keeps the unit's
-              supervisor in step with an appointment.
+              supervisor in step with an appointment — the button beside each one creates it.
             </p>
           )}
         </section>
