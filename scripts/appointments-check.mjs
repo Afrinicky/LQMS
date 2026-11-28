@@ -88,8 +88,17 @@ const supervises = await j(`/appointments/posts/${postId}/supervises`, {
 });
 check('the post can be told which unit it supervises', supervises.status === 200, JSON.stringify(supervises.json));
 
+/*
+ * A SUPPORTING post — one several people hold at once.
+ *
+ * This fixture used to be called "Laboratory Technician", which is a GRADE,
+ * and a grade can no longer be created as a post: the two lanes are separate
+ * and the register refuses to put one in the other. The distinction being
+ * tested here is not grade-versus-post but OFFICE-versus-SHARED-POST, and a
+ * shared post makes it without pretending a grade is an appointment.
+ */
 const grade = await j('/positions', {
-  token: A, method: 'POST', body: { title: `Laboratory Technician ${stamp}`, isCore: false },
+  token: A, method: 'POST', body: { title: `Night Rota Member ${stamp}`, isCore: false },
 });
 const gradeId = grade.json?.id;
 
@@ -132,17 +141,17 @@ check('and the predecessor no longer reads as the supervisor on the staff regist
 check('the register reports no conflicts', (reg.conflicts ?? []).length === 0, JSON.stringify(reg.conflicts));
 
 /* ========================================================================
-   A grade is not an office
+   A shared post is not an office
    ===================================================================== */
-section('A grade is held by everybody graded into it');
+section('A supporting post is held by everybody put on it');
 for (const who of ['Ama', 'Yaa', 'Kwesi']) {
   await j('/appointments', { token: A, method: 'POST', body: { positionId: gradeId, staffId: people[who] } });
 }
 reg = await register();
-const gradeRow = postNamed(reg, `Laboratory Technician ${stamp}`);
-check('three people hold the same grade, and none displaced another', (gradeRow?.graded ?? []).length === 3,
+const gradeRow = postNamed(reg, `Night Rota Member ${stamp}`);
+check('three people hold the same supporting post, and none displaced another', (gradeRow?.graded ?? []).length === 3,
   JSON.stringify(gradeRow?.graded?.map(g => g.name)));
-check('a grade is not treated as an office', gradeRow?.isOffice === false);
+check('a supporting post is not treated as an office', gradeRow?.isOffice === false);
 
 /* ========================================================================
    A person may hold several posts
@@ -221,12 +230,28 @@ const registered = await j('/staff/register', {
   body: { fullName: `Esi ${stamp}`, firstName: 'Esi', surname: stamp, positionIds: [postId],
     primaryRoleId: benchGrade.id, sectionId: homeUnitId },
 });
-check('registering somebody into an occupied post is allowed', registered.status === 201, JSON.stringify(registered.json)?.slice(0, 140));
+check('registering somebody is allowed', registered.status === 201, JSON.stringify(registered.json)?.slice(0, 140));
+/*
+ * Registration records a GRADE. A post is an appointment.
+ *
+ * It used to appoint as it registered, from a screen that shows neither who
+ * holds the post today nor what holding it is worth. The post asked for is
+ * deferred to the register and the answer says so.
+ */
+check('and the post asked for is deferred to the register, not given',
+  String(registered.json?.note ?? '').includes('appointment'), String(registered.json?.note));
 reg = await register();
-check('and it hands the post over rather than doubling it',
-  postNamed(reg, `Serology Unit Supervisor ${stamp}`)?.holder?.staffId === registered.json?.staffId
+check('so the post is still held by whoever held it',
+  postNamed(reg, `Serology Unit Supervisor ${stamp}`)?.holder?.staffId === people.Yaa
   && (reg.conflicts ?? []).length === 0,
   JSON.stringify(reg.conflicts));
+// And the appointment itself still hands the post over.
+const handed = await j('/appointments', { token: A, method: 'POST',
+  body: { positionId: postId, staffId: registered.json?.staffId, kind: 'holder' } });
+check('appointing them hands the post over rather than doubling it',
+  handed.status === 201
+  && postNamed(await register(), `Serology Unit Supervisor ${stamp}`)?.holder?.staffId === registered.json?.staffId,
+  `${handed.status} ${JSON.stringify(handed.json)}`);
 
 /* ========================================================================
    What the system reads afterwards

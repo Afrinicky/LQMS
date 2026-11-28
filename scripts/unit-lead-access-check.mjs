@@ -58,8 +58,15 @@ const third = await mkSection(`Serology ${stamp}`);
 check('three units exist', !!mine && !!theirs && !!third, JSON.stringify({ mine, theirs, third }));
 
 const grade = await benchRole(j, A, /scientist/i);
-const mkStaff = async (no, first, sur, sectionId) => (await j('/staff', { token: A, method: 'POST',
-  body: { employeeNo: no, firstName: first, surname: sur, sectionId, primaryRoleId: grade.id } })).json;
+// A grade that carries none of the rights this check scopes, for the person
+// whose access must come from the unit they run and nowhere else. A post now
+// ADDS to the grade rather than replacing it, so a scientist appointed to a
+// narrow post keeps the scientist's laboratory-wide quality-control rights —
+// which is the point of the two lanes, and which would make a scientist a
+// useless subject for a test about unit scoping.
+const narrowGrade = await benchRole(j, A, /assistant/i);
+const mkStaff = async (no, first, sur, sectionId, roleId = grade.id) => (await j('/staff', { token: A, method: 'POST',
+  body: { employeeNo: no, firstName: first, surname: sur, sectionId, primaryRoleId: roleId } })).json;
 
 /*
  * Putting somebody in charge of a unit.
@@ -70,16 +77,18 @@ const mkStaff = async (no, first, sur, sectionId) => (await j('/staff', { token:
  * independently of the post anybody held, and the two could name different
  * people — which is the fault that register exists to end.
  */
-const putInCharge = async (sectionId, staffId, title) => {
+const putInCharge = async (sectionId, staffId, title, profileId = null) => {
   const post = (await j('/positions', { token: A, method: 'POST', body: { title, isCore: true } })).json;
   await j(`/appointments/posts/${post.id}/supervises`, { token: A, method: 'PUT', body: { sectionId } });
-  return j('/appointments', { token: A, method: 'POST', body: { positionId: post.id, staffId } });
+  if (profileId) await j(`/positions/${post.id}/access-profile`, { token: A, method: 'PUT', body: { accessProfileId: profileId } });
+  await j('/appointments', { token: A, method: 'POST', body: { positionId: post.id, staffId } });
+  return post;
 };
 // Every account here works under a bench GRADE. Where somebody is meant to
 // carry a post's profile instead — the Quality Team Member, the Quality
 // Manager — they are appointed to the post, which is what confers it.
-const mkUser = async (username, staffId) => (await j('/users', { token: A, method: 'POST',
-  body: { username, password: PW, fullName: username, roleId: grade.id, staffId } })).json;
+const mkUser = async (username, staffId, roleId = grade.id) => (await j('/users', { token: A, method: 'POST',
+  body: { username, password: PW, fullName: username, roleId, staffId } })).json;
 
 // The substantive head of a unit, on a bench profile — which is the case the
 // laboratory reported: the post is recorded on the unit, not on the account.
@@ -100,10 +109,20 @@ await mkUser(`bs${stamp}`, bench.id);
 // not hold the laboratory-wide right to create in it. This is the person the
 // unit-scoping is actually for: everything they may do here, they may do
 // because they run that one unit.
-const scoped = await mkStaff(`SC-${stamp}`, 'Sena', 'Scoped', third);
-await appointTo(j, A, scoped.id, /^quality team member$/i);
-await mkUser(`sc${stamp}`, scoped.id);
-await putInCharge(third, scoped.id, `Unit Supervisor ${stamp} C`);
+const scoped = await mkStaff(`SC-${stamp}`, 'Sena', 'Scoped', third, narrowGrade.id);
+await mkUser(`sc${stamp}`, scoped.id, narrowGrade.id);
+/*
+ * Their post READS quality control and no more, so everything they may do in
+ * it comes from the unit they run. A post is added to the grade now rather
+ * than replacing it, so the grade is the narrow one too: a scientist keeps
+ * the laboratory-wide quality-control rights the grade carries, however
+ * narrow the post, and would answer nothing this section asks.
+ */
+const readsQc = (await j('/roles', { token: A, method: 'POST', body: {
+  name: `Unit lead reads QC ${stamp}`, description: 'Reads quality control; everything else comes from the unit run.' } })).json;
+await j('/permissions/action', { token: A, method: 'POST', body: {
+  scope: 'role', subjectId: readsQc.id, permKey: 'iqc', action: 'view', allowed: true, reason: 'Fixture' } });
+await putInCharge(third, scoped.id, `Unit Supervisor ${stamp} C`, readsQc.id);
 
 const H = await login(`uh${stamp}`);
 const S = await login(`ac${stamp}`);
@@ -191,8 +210,11 @@ const qmPerms = (await j('/auth/permissions', { token: Q })).json?.permissions ?
 check('the Quality Manager may cancel a voucher issued in error',
   (qmPerms['supplier_inventory.stock'] ?? []).includes('void_archive'),
   JSON.stringify(qmPerms['supplier_inventory.stock']));
-check('and still only reads the stores register otherwise',
-  !(qmPerms['supplier_inventory.stock'] ?? []).includes('create'),
+// Cancelling a voucher is what the POST carries. Issuing stock is what the
+// GRADE carries — a Quality Manager who is a scientist still draws reagents,
+// because a post is added to what somebody is and does not take it away.
+check('while issuing stock is still theirs by grade, not by the post',
+  (qmPerms['supplier_inventory.stock'] ?? []).includes('create'),
   JSON.stringify(qmPerms['supplier_inventory.stock']));
 const benchPerms = (await j('/auth/permissions', { token: B })).json?.permissions ?? {};
 check('a bench scientist may not',

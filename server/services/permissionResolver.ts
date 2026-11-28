@@ -75,53 +75,100 @@ type Grant = { allowed: boolean; source: string; reason: string };
 const ALL_PERM_KEYS: string[] = [...MODULES.map(m => m.key), ...FEATURES.map(f => f.key)];
 
 /**
- * The one access profile that applies to a user.
+ * Everything a person's access is built from: their grade, and the posts.
  *
- * An organogram position may carry a profile mapping. When the person holds
- * such a position, that mapping is their profile — the organogram is the more
- * specific statement of what the job is. Otherwise their account's own profile
- * applies. Exactly one is returned, which is what makes contradiction
- * impossible.
+ * THE TWO LANES. A staff member IS exactly one PRIMARY ROLE — their grade —
+ * and that is what the account carries. On top of it they may HOLD one or
+ * more POSITIONS, and the access a post carries is a SECONDARY role.
+ *
+ * The two are added, not swapped. A post is the senior statement of what
+ * somebody does, so it is what their access reads as; but it is narrow by
+ * design — the Stores Officer profile says nothing about the bench — and
+ * replacing the grade with it, which is what used to happen, took away work
+ * the person still does. So the grade is the floor and each post held raises
+ * it. Only a decision made about the person individually can take anything
+ * away.
+ *
+ * THE ADMINISTRATOR IS THE EXCEPTION, in all three directions: its account
+ * profile is never overwritten, it needs no grade or unit, and it outranks
+ * any post its holder is appointed to — otherwise the only administrator in
+ * a laboratory could be demoted by an organogram mapping and nobody could
+ * reach access control to undo it.
  */
-export function profileIdForUser(userId: number): { profileId: number | null; via: 'position' | 'account' | 'acting' | null; positionTitle?: string } {
+export interface UserProfiles {
+  /** The grade on the account — the floor under everything. */
+  primaryProfileId: number | null;
+  /** Each post held, in the order they apply. Empty for an administrator. */
+  positions: Array<{ profileId: number; title: string; via: 'position' | 'acting' }>;
+  /** What the person's access reads AS: the senior post held, else the grade. */
+  effectiveProfileId: number | null;
+  effectiveVia: 'position' | 'account' | 'acting' | null;
+  effectiveTitle?: string;
+}
+
+export function profilesForUser(userId: number): UserProfiles {
   const db = getDb();
+  const none: UserProfiles = { primaryProfileId: null, positions: [], effectiveProfileId: null, effectiveVia: null };
   const user = db.prepare('SELECT id, role_id, staff_id, is_active FROM users WHERE id = ?').get(userId) as
     { id: number; role_id: number; staff_id: number | null; is_active: number } | undefined;
-  if (!user || user.is_active !== 1) return { profileId: null, via: null };
+  if (!user || user.is_active !== 1) return none;
 
-  // An administrator's account always wins over the organogram. Otherwise an
-  // administrator whose staff record happens to hold a bench position would be
-  // demoted by a position mapping — and, if they were the only administrator,
-  // the laboratory would be locked out of its own access control with no way
-  // back in.
   const accountIsAdministrator = (db.prepare('SELECT is_administrator AS a FROM roles WHERE id = ?')
     .get(user.role_id) as { a: number } | undefined)?.a === 1;
-
-  let base: { profileId: number; via: 'position' | 'account'; positionTitle?: string } = { profileId: user.role_id, via: 'account' };
-  if (user.staff_id && !accountIsAdministrator) {
-    const mapped = db.prepare(`
-      SELECT p.access_profile_role_id AS profileId, p.title AS title
-      FROM staff_position_assignments spa
-      JOIN positions p ON p.id = spa.position_id
-      WHERE spa.staff_id = ? AND spa.is_active = 1 AND p.is_active = 1
-        AND p.access_profile_role_id IS NOT NULL
-      ORDER BY CASE spa.assignment_type WHEN 'primary' THEN 0 ELSE 1 END, spa.id
-      LIMIT 1
-    `).get(user.staff_id) as { profileId: number; title: string } | undefined;
-    if (mapped?.profileId) base = { profileId: mapped.profileId, via: 'position', positionTitle: mapped.title };
+  if (accountIsAdministrator) {
+    return { primaryProfileId: user.role_id, positions: [], effectiveProfileId: user.role_id, effectiveVia: 'account' };
   }
 
-  // Somebody appointed to act as a unit head is running that unit, and the work
-  // of running it — preparing the bench schedule, the unit's programme, its
-  // rosters — is what the appointment is for. Recording the appointment and
-  // then leaving them on their bench profile meant the acting head could see
-  // none of it, so for the life of the appointment they carry the profile the
-  // post itself carries.
-  const acting = user.staff_id && !accountIsAdministrator ? actingHeadProfile(db, user.staff_id) : null;
-  if (acting && !isSeniorProfile(base.profileId)) {
-    return { profileId: acting.profileId, via: 'acting', positionTitle: acting.unitName };
+  // Every post the person holds that carries a profile, not merely the first:
+  // a supervisor who is also the safety officer does both jobs, and both sets
+  // of rights are what the laboratory appointed them for.
+  const positions: Array<{ profileId: number; title: string; via: 'position' | 'acting' }> = user.staff_id
+    ? (db.prepare(`
+        SELECT DISTINCT p.access_profile_role_id AS profileId, p.title AS title
+        FROM staff_position_assignments spa
+        JOIN positions p ON p.id = spa.position_id
+        WHERE spa.staff_id = ? AND spa.is_active = 1 AND p.is_active = 1
+          AND p.access_profile_role_id IS NOT NULL
+        ORDER BY CASE spa.assignment_type WHEN 'primary' THEN 0 ELSE 1 END, spa.id
+      `).all(user.staff_id) as Array<{ profileId: number; title: string }>)
+      .map(row => ({ profileId: Number(row.profileId), title: String(row.title), via: 'position' as const }))
+    : [];
+
+  /*
+   * Standing in for a unit head.
+   *
+   * The work of running a unit — its bench schedule, its programme, its
+   * rosters — is what the appointment is for, so for its life the stand-in
+   * carries what the post carries. It is added like any other post, and is
+   * left out for somebody who already answers for the whole laboratory,
+   * whose own profile is wider than the unit's.
+   */
+  const substantive = positions[0]?.profileId ?? user.role_id;
+  const acting = user.staff_id ? actingHeadProfile(db, user.staff_id) : null;
+  if (acting && !isSeniorProfile(substantive)) {
+    positions.push({ profileId: acting.profileId, title: acting.unitName, via: 'acting' });
   }
-  return base;
+
+  const senior = positions[positions.length - 1] ?? null;
+  return {
+    primaryProfileId: user.role_id,
+    positions,
+    effectiveProfileId: senior ? senior.profileId : user.role_id,
+    effectiveVia: senior ? senior.via : 'account',
+    effectiveTitle: senior?.title,
+  };
+}
+
+/**
+ * The profile a person's access reads AS — the post where they hold one.
+ *
+ * Kept for the callers that ask "which cohort is this person in?" rather than
+ * "what may they do?": the administrator gate and the unit scope. What they
+ * MAY do is `computeGrants`, which adds the grade underneath this.
+ */
+export function profileIdForUser(userId: number): { profileId: number | null; via: 'position' | 'account' | 'acting' | null; positionTitle?: string } {
+  const profiles = profilesForUser(userId);
+  return { profileId: profiles.effectiveProfileId, via: profiles.effectiveVia, positionTitle: profiles.effectiveTitle };
 }
 
 /**
@@ -245,8 +292,8 @@ function computeGrants(userId: number): Map<string, Grant> {
     grants.set(key(permKey, action), { allowed, source, reason });
   };
 
-  const { profileId, via, positionTitle } = profileIdForUser(userId);
-  if (profileId === null) return grants;
+  const profiles = profilesForUser(userId);
+  if (profiles.primaryProfileId === null) return grants;
 
   const enabledModules = new Set(
     (db.prepare('SELECT key FROM system_modules WHERE enabled = 1').all() as { key: string }[]).map(m => m.key)
@@ -266,21 +313,43 @@ function computeGrants(userId: number): Map<string, Grant> {
     }
   };
 
-  // ── Layer 1: the access profile ───────────────────────────────────────────
-  const profileVia = via === 'position'
-    ? `${SOURCE_PROFILE} (via the ${positionTitle} position)`
-    : SOURCE_PROFILE;
-  const profileRows = db.prepare('SELECT permission_id, allowed FROM role_permissions WHERE role_id = ?')
-    .all(profileId) as { permission_id: number; allowed: number }[];
+  /*
+   * ── Layer 1: the grade, then every post held on top ──────────────────────
+   *
+   * The PRIMARY ROLE is the floor: what the person may do by virtue of being
+   * what they are. Each POSITION they hold then ADDS what the post carries.
+   *
+   * A post contributes only its ALLOWS. It used to replace the grade
+   * outright, so appointing a scientist Stores Officer took away the bench —
+   * the Stores profile says nothing about quality control, and "says
+   * nothing" was being read as "no". A post is an addition to somebody's
+   * work, never a subtraction from it, and only a decision made about the
+   * person individually (Layer 2) can withdraw anything.
+   */
+  const readProfile = (roleId: number) => db.prepare('SELECT permission_id, allowed FROM role_permissions WHERE role_id = ?')
+    .all(roleId) as { permission_id: number; allowed: number }[];
   // Modules first, features second, so a specific feature decision refines the
   // module-wide one rather than being overwritten by it.
-  const ordered = profileRows
+  const inOrder = (rows: { permission_id: number; allowed: number }[]) => rows
     .map(r => ({ ...r, perm: permById.get(r.permission_id) }))
     .filter((r): r is typeof r & { perm: { id: number; module_key: string; action: string } } => !!r.perm)
     .sort((a, b) => Number(isFeatureKey(a.perm.module_key)) - Number(isFeatureKey(b.perm.module_key)));
-  for (const row of ordered) {
-    applyRow(row.perm.module_key, row.perm.action, row.allowed === 1, profileVia,
-      row.allowed === 1 ? 'Allowed by the access profile.' : 'Not allowed by the access profile.');
+
+  for (const row of inOrder(readProfile(profiles.primaryProfileId))) {
+    applyRow(row.perm.module_key, row.perm.action, row.allowed === 1, SOURCE_PROFILE,
+      row.allowed === 1 ? 'Allowed by the primary role.' : 'Not allowed by the primary role.');
+  }
+  for (const post of profiles.positions) {
+    const where = post.via === 'acting'
+      ? `${SOURCE_PROFILE} (acting for ${post.title})`
+      : `${SOURCE_PROFILE} (via the ${post.title} position)`;
+    for (const row of inOrder(readProfile(post.profileId))) {
+      if (row.allowed !== 1) continue;        // a post adds; it never takes away
+      applyRow(row.perm.module_key, row.perm.action, true, where,
+        post.via === 'acting'
+          ? `Allowed while acting for ${post.title}.`
+          : `Allowed by the ${post.title} position.`);
+    }
   }
 
   // ── Layer 2: the individual, superseding everything above ─────────────────
@@ -469,16 +538,30 @@ function levelFromRows(rows: Map<string, boolean>, permKey: string): AccessLevel
  */
 export function explainUserAccess(userId: number): { profileId: number | null; via: 'position' | 'account' | 'acting' | null; positionTitle?: string; areas: AreaExplanation[] } {
   const db = getDb();
-  const { profileId, via, positionTitle } = profileIdForUser(userId);
+  const profiles = profilesForUser(userId);
+  const { profileId, via, positionTitle } = { profileId: profiles.effectiveProfileId, via: profiles.effectiveVia, positionTitle: profiles.effectiveTitle };
   const permissions = db.prepare('SELECT id, module_key, action FROM permissions').all() as
     { id: number; module_key: string; action: string }[];
   const permById = new Map(permissions.map(p => [p.id, p]));
 
+  /*
+   * What the roles amount to, read the same way the resolver grants them:
+   * the grade, then each post's allows on top. Reading only the post — which
+   * this did — showed a supervisor as having no access to the bench while
+   * the system was letting them work on it, so the screen that exists to
+   * explain access was the one place it could not be trusted.
+   */
   const profileRows = new Map<string, boolean>();
-  if (profileId !== null) {
-    for (const r of db.prepare('SELECT permission_id, allowed FROM role_permissions WHERE role_id = ?').all(profileId) as { permission_id: number; allowed: number }[]) {
+  if (profiles.primaryProfileId !== null) {
+    for (const r of db.prepare('SELECT permission_id, allowed FROM role_permissions WHERE role_id = ?').all(profiles.primaryProfileId) as { permission_id: number; allowed: number }[]) {
       const p = permById.get(r.permission_id);
       if (p) profileRows.set(`${p.module_key}:${p.action}`, r.allowed === 1);
+    }
+  }
+  for (const post of profiles.positions) {
+    for (const r of db.prepare('SELECT permission_id, allowed FROM role_permissions WHERE role_id = ?').all(post.profileId) as { permission_id: number; allowed: number }[]) {
+      const p = permById.get(r.permission_id);
+      if (p && r.allowed === 1) profileRows.set(`${p.module_key}:${p.action}`, true);
     }
   }
   const overrideRows = new Map<string, boolean>();

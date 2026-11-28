@@ -132,7 +132,7 @@ export function isGradeTitle(title: string): boolean {
  * somebody is appointed to.
  */
 export const DEFAULT_POSITIONS = [
-  'Laboratory Manager', 'Deputy Laboratory Manager', 'Quality Manager', 'Quality Team Member', 'Secretary', 'Safety Manager',
+  'Laboratory Manager', 'Deputy Laboratory Manager', 'Quality Manager', 'Secretary', 'Safety Manager',
   'Blood Bank Unit Supervisor', 'Microbiology Unit Supervisor', 'Biochemistry Unit Supervisor', 'Haematology Unit Supervisor',
   'Stores Officer', 'Customer Service Officer', 'POCT Officer',
   'System Administrator', 'Data Officer'

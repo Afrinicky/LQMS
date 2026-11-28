@@ -65,7 +65,17 @@ export default function UserAccountActions({ user, onChanged }: {
   }, [user.id]);
 
   useEffect(() => { setRoleId(String(user.roleId)); }, [user.roleId, user.id]);
-  useEffect(() => { api<{ id: number; name: string; description?: string }[]>('/roles').then(setRoles).catch(() => setRoles([])); }, []);
+  /*
+   * Primary roles only.
+   *
+   * This picker listed every row in `roles`, which is grades AND the access
+   * profiles that back a post — so an administrator could pick "Customer
+   * Service Officer" here and be refused by the server, or pick a grade and
+   * have it silently disagree with the one on the personnel register. An
+   * account carries the person's GRADE and nothing else; the access a post
+   * carries is reached by appointing them to the post.
+   */
+  useEffect(() => { api<{ id: number; name: string; description?: string }[]>('/roles?kind=primary').then(setRoles).catch(() => setRoles([])); }, []);
 
   const selectedRole = roles.find(r => String(r.id) === roleId);
   const roleChanged = String(user.roleId) !== roleId;
@@ -90,14 +100,21 @@ export default function UserAccountActions({ user, onChanged }: {
         <div className="uaa-what">
           <strong><ShieldCheck size={14} /> Role</strong>
           <p>
-            The role decides what this person can reach across the whole system. Changing it applies
-            immediately and signs them out, so the new rights are in force the next time they sign in.
-            Anything granted to them personally in <em>Access Control</em> still overrides the role.
+            The person's <strong>primary role</strong> — their grade. It is the same value as the one on their
+            personnel record, so changing it in either place changes it in both, and it applies immediately:
+            they are signed out and pick the new rights up at their next sign-in. A post they are appointed to
+            adds its own access on top, and is held by appointment rather than chosen here; anything granted
+            to them personally in <em>Access Control</em> overrides both.
             {selectedRole?.description && <> <span className="muted">{selectedRole.description}</span></>}
           </p>
         </div>
         <div className="uaa-do">
-          <select value={roleId} onChange={e => setRoleId(e.target.value)} aria-label="Role">
+          <select value={roleId} onChange={e => setRoleId(e.target.value)} aria-label="Primary role">
+            {/* An account that still holds a position profile from before this
+                release keeps it listed, so the picker shows what is true
+                rather than snapping to something nobody chose. */}
+            {!roles.some(r => String(r.id) === String(user.roleId)) && user.roleName
+              && <option value={String(user.roleId)}>{user.roleName} — not a primary role</option>}
             {roles.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
             {roles.length === 0 && <option value={String(user.roleId)}>{user.roleName ?? 'Current role'}</option>}
           </select>

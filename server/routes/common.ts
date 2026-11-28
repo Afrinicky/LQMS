@@ -35,7 +35,7 @@ import {
   countableUnits, unitPerformsTests, UNIT_GRANT_LEVELS,
 } from '../services/unitMembership.js';
 import {
-  PRIMARY_ROLES, requiresClinicalUnit, cadreForPrimaryRole,
+  PRIMARY_ROLES, requiresClinicalUnit, cadreForPrimaryRole, isBenchGradeTitle,
 } from '../../shared/constants/roles.js';
 import { adminUnitService } from '../../shared/constants/labUnits.js';
 import { mintViewTicket, VIEW_TICKET_MS } from '../services/viewTickets.js';
@@ -1193,6 +1193,24 @@ export function commonRoutes() {
   router.post('/positions', requirePermission('settings', 'create'), (req, res) => {
     const { title, description, reportsToPositionId } = req.body;
     if (!title || !String(title).trim()) return res.status(400).json({ error: 'A position title is required.' });
+    /*
+     * A grade is not a post.
+     *
+     * "Biomedical Scientist", "Lab Technician" and "Intern" were created as
+     * positions so that people could be put somewhere, and the organogram
+     * then drew a grade beside the Quality Manager. The two lanes are
+     * separate: what somebody IS is their primary role, what they HOLD is a
+     * post. A title that names a grade is refused here and pointed at the
+     * register instead. A real post that happens to contain a grade word —
+     * "Chief Technician", "Scientist in charge of QC" — is unaffected,
+     * because it names a post.
+     */
+    if (isBenchGradeTitle(String(title))) {
+      return res.status(400).json({
+        error: `"${String(title).trim()}" is a grade, not a post. A grade is the primary role on a person's record; `
+          + 'set it on the personnel register. Name a post after the job — "Haematology Unit Supervisor", "Stores Officer".',
+      });
+    }
     try {
       // A new post is classified from its title unless the form says otherwise.
       const core = req.body.isCore === undefined ? (isCorePositionTitle(String(title)) ? 1 : 0) : (req.body.isCore ? 1 : 0);
@@ -1478,9 +1496,12 @@ export function commonRoutes() {
       'Data Officer': 'Laboratory Manager',
       'Stores Officer': 'Laboratory Manager',
       'POCT Officer': 'Quality Manager',
-      'Quality Team Member': 'Quality Manager',
-      'Biomedical Scientist': 'Haematology Unit Supervisor',
-      'Technician': 'Biomedical Scientist',
+      'Internal Auditor': 'Laboratory Manager',
+      'Secretary': 'Laboratory Manager',
+      // Bench grades are NOT on the organogram. "Biomedical Scientist" and
+      // "Technician" were drawn here as posts reporting to a supervisor,
+      // which is how a grade came to look like an appointment; a grade is a
+      // PRIMARY ROLE on the person, and the two lanes do not meet.
     };
     const idByTitle = new Map<string, number>();
     for (const p of db.prepare('SELECT id, title FROM positions').all() as any[]) idByTitle.set(p.title, p.id);
@@ -1916,14 +1937,23 @@ export function commonRoutes() {
       db.prepare('DELETE FROM staff WHERE id = ?').run(r.lastInsertRowid);
       return res.status(400).json({ error: unitError });
     }
-    // An initial post is an appointment like any other, so it is made the same
-    // way — the post's existing holder stands down, and a unit it supervises
-    // changes hands with it.
-    if (idOrNull(req.body.positionId)) {
-      appoint(db, { positionId: idOrNull(req.body.positionId), staffId: Number(r.lastInsertRowid), kind: 'holder' });
-    }
+    /*
+     * A new member of staff gets a GRADE, and nothing else.
+     *
+     * Registering somebody and appointing them in one action put a post on a
+     * record before anybody had decided they should hold it, and it did so
+     * from a screen that shows neither who holds the post today nor what
+     * holding it is worth. Both are on the appointment register, which is
+     * where a post changes hands.
+     */
+    const postDeferred = Boolean(idOrNull(req.body.positionId));
     audit(req, { action: 'create', entity: 'staff', entityId: r.lastInsertRowid, newValue: req.body });
-    res.status(201).json({ id: r.lastInsertRowid });
+    res.status(201).json({
+      id: r.lastInsertRowid,
+      note: postDeferred
+        ? `${primaryRole.name} was recorded. A post is held by appointment — make it under Settings → People & Access → Positions & Organogram → Appointments.`
+        : undefined,
+    });
   });
   router.put('/staff/:id', requirePermission('personnel.self', 'view'), (req, res) => {
     const existing = getDb().prepare('SELECT * FROM staff WHERE id = ?').get(req.params.id);
@@ -2000,11 +2030,24 @@ export function commonRoutes() {
       if (unitError) return res.status(400).json({ error: unitError });
     }
 
-    // An account linked to this person works under their grade, so a change of
-    // grade carries to the login and ends the sessions it was granted under.
+    /*
+     * The grade on the register and the grade on the login are ONE value.
+     *
+     * The account is brought into line whenever the register changes, and
+     * `PUT /users/:id` does the same in the other direction, so the two can
+     * no longer disagree. The old test for this also required the account to
+     * already hold a primary role, which is precisely the case that had gone
+     * wrong: an account left on a position profile by an older build was
+     * never corrected, and the register and the login then drifted apart for
+     * good. Any account but the administrator's follows the register now.
+     *
+     * The administrator is the one exception: its access is what repairs a
+     * laboratory that has locked itself out, and a change of grade on a
+     * personnel record must not be able to take it away.
+     */
     if (cols.primary_role_id) {
       const account = db.prepare(`SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id
-          WHERE u.staff_id = ? AND r.is_administrator = 0 AND r.kind = 'primary' AND u.role_id <> ?`)
+          WHERE u.staff_id = ? AND r.is_administrator = 0 AND u.role_id <> ?`)
         .get(req.params.id, cols.primary_role_id) as { id: number } | undefined;
       if (account) {
         db.prepare('UPDATE users SET role_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(cols.primary_role_id, account.id);
@@ -2081,21 +2124,16 @@ export function commonRoutes() {
         audit(req, { action: 'create', entity: 'staff', entityId: staffId, newValue: { employeeNo, fullName: composedName, email, phone, sectionId, primaryRole: grade.name } });
 
         /*
-         * The posts this person is being appointed to.
+         * Registration records a GRADE. A post is an appointment.
          *
-         * Through the register, so registering somebody as a unit supervisor
-         * stands the incumbent down and hands the unit over, rather than
-         * quietly creating a second holder — which is exactly how a
-         * laboratory ended up with two Microbiology supervisors.
-         *
-         * A post that cannot be given — one already held and refused — does
-         * not fail the registration: the person is registered, and the
-         * appointment register shows what they hold.
+         * Giving somebody a post as they are registered put it on the record
+         * before anybody had decided they should hold it, from a screen that
+         * shows neither who holds it today nor what holding it is worth. The
+         * appointment register is where a post changes hands, and it is the
+         * only place that stands the incumbent down and hands the unit over
+         * with it.
          */
-        const allPositions = Array.from(new Set((positionIds ?? []).map(p => idOrNull(p)).filter((p): p is number => p !== null)));
-        for (const positionId of allPositions) {
-          appoint(db, { positionId, staffId, kind: 'holder' });
-        }
+        const postsDeferred = Array.from(new Set((positionIds ?? []).map(p => idOrNull(p)).filter((p): p is number => p !== null))).length;
 
         let userId: number | null = null;
         if (createUser) {
@@ -2120,9 +2158,14 @@ export function commonRoutes() {
             .run(staffId, a.moduleKey, idOrNull(a.sectionId), a.level, req.user!.id);
           audit(req, { action: 'create', entity: 'technical_authorizations', entityId: Number(authResult.lastInsertRowid), newValue: { staffId, ...a } });
         }
-        return { staffId, userId };
+        return { staffId, userId, postsDeferred };
       })();
-      res.status(201).json(out);
+      res.status(201).json({
+        ...out,
+        note: out.postsDeferred
+          ? 'The person was registered with their primary role. A post is held by appointment — make it under Settings → People & Access → Positions & Organogram → Appointments.'
+          : undefined,
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to register staff member.' });
     }

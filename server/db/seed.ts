@@ -18,7 +18,6 @@ export function seedDefaults() {
       { name: 'Laboratory Manager', description: 'Lab leadership role for oversight of quality and operations.' },
       { name: 'Deputy Laboratory Manager', description: 'Acts for the Laboratory Manager and shares the running of the laboratory.' },
       { name: 'Quality Manager', description: 'Lead quality assurance, corrective action, and review workflows.' },
-      { name: 'Quality Team Member', description: 'Operational QMS user for investigations, CAPA, and action follow-up.' },
       { name: 'Unit Supervisor', description: 'Runs a unit of the laboratory: its people, its equipment, its technical quality.' },
       // ---- Primary roles: what a staff member IS -------------------------
       // One mandatory classification per person, merged with the designation
@@ -379,35 +378,6 @@ export function seedDefaults() {
         ],
       },
 
-      // ---- Quality office ---------------------------------------------------
-      'Quality Team Member': {
-        manage: [
-          'nc_capa', 'complaints', 'risks', 'actions', 'assessments',
-          'quality_indicators', 'continual_improvement', 'customer_focus.feedback',
-          'customer_focus.surveys', 'customer_focus.communication', 'customer_focus.advisory',
-          'customer_focus.reports', 'documents.authoring', 'documents.records',
-          'documents.masterlist', 'documents.archive',
-          'records_reports.generate', 'records_reports.evidence', 'records_reports.print',
-          'notifications.calendar', 'meetings', 'monthly_reports',
-          'process_management.reviews',
-        ],
-        view: [
-          'personnel.register', 'personnel.training', 'personnel.orientation',
-          'personnel.authorizations', 'personnel.reports',
-          'equipment.register', 'equipment.maintenance', 'equipment.verification',
-          'supplier_inventory.stock', 'supplier_inventory.suppliers',
-          'process_management.directory', 'process_management.intervals',
-          'process_management.critical', 'process_management.referrals',
-          'information_management.assets', 'information_management.reviews',
-          'organisation.quality_config', 'organisation.records_review',
-          'management_review', 'iqc', 'eqa', 'verification_validation',
-          'measurement_uncertainty', 'poct', 'blood_bank_handover',
-          'facilities_safety.equipment', 'facilities_safety.inspections',
-          'records_reports.audit', 'monitoring.readings', 'monitoring.reports',
-          'system_audit.trail', 'system_audit.flags',
-        ],
-      },
-
       // ---- Quality Manager --------------------------------------------------
       // Owns the management system end to end. Not staff pay, appraisals or
       // the budget — those stay with the Laboratory Manager.
@@ -735,7 +705,7 @@ export function seedDefaults() {
     // The general tier is in the baseline above and so is not repeated.
     const ROUTINE_TECHNICAL_ROLES = [
       'Medical Laboratory Scientist', 'Unit Supervisor', 'Blood Bank Unit Supervisor', 'POCT Officer',
-      'Safety Manager', 'Quality Team Member', 'Quality Manager', 'Laboratory Manager',
+      'Safety Manager', 'Quality Manager', 'Laboratory Manager',
       'Deputy Laboratory Manager',
     ];
     const ROUTINE_SUPERVISORY_ROLES = [
@@ -746,7 +716,7 @@ export function seedDefaults() {
     // Auditing the programme is not performing it, so the Internal Auditor is
     // here and in neither list above.
     const ROUTINE_OVERSIGHT_ROLES = [
-      'Unit Supervisor', 'Blood Bank Unit Supervisor', 'Safety Manager', 'Quality Team Member',
+      'Unit Supervisor', 'Blood Bank Unit Supervisor', 'Safety Manager',
       'Quality Manager', 'Laboratory Manager', 'Deputy Laboratory Manager', 'Internal Auditor',
     ];
     const addRoutine = (roleNames: string[], key: string, level: AccessLevel) => {
@@ -958,7 +928,6 @@ export function seedDefaults() {
       { match: /^(laboratory|lab)\s*manager$/, profile: 'Laboratory Manager' },
       { match: /^(deputy|dep(t|uty)?\.?)\s*(laboratory|lab)\s*manager$/, profile: 'Deputy Laboratory Manager' },
       { match: /^quality\s*manager$/, profile: 'Quality Manager' },
-      { match: /^quality\s*(team\s*member|officer)$/, profile: 'Quality Team Member' },
       { match: /^safety\s*manager$/, profile: 'Safety Manager' },
       { match: /^blood\s*bank/, profile: 'Blood Bank Unit Supervisor' },
       { match: /^data\s*officer$/, profile: 'Data Officer' },

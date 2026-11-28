@@ -9247,27 +9247,96 @@ function migratePrimaryRoles(database: Database.Database) {
       .run(role.cadre, roleId, role.cadre);
   }
 
-  // ── 7. A login account works under its holder's grade ────────────────────
-  // The account role and the grade are one field now, so an account linked to a
-  // classified staff member follows it — unless the account is an
-  // administrator, which is never demoted by anything (that is how a laboratory
-  // locks itself out of its own access control).
+  /*
+   * ── 7. A login account works under its holder's grade ────────────────────
+   *
+   * The account role and the grade are ONE value, so an account linked to a
+   * classified staff member follows it. The test used to require the account
+   * to already hold a primary role, which left exactly the broken case
+   * broken: an account parked on a position profile by an older build was
+   * never corrected, and the register and the login then disagreed for good
+   * — which is what the laboratory reported. Every account but the
+   * administrator's follows the register now.
+   *
+   * The administrator is never demoted by anything. That is how a laboratory
+   * locks itself out of its own access control.
+   */
   database.exec(`
     UPDATE users SET role_id = (SELECT s.primary_role_id FROM staff s WHERE s.id = users.staff_id)
     WHERE staff_id IS NOT NULL
       AND (SELECT s.primary_role_id FROM staff s WHERE s.id = users.staff_id) IS NOT NULL
-      AND role_id IN (SELECT id FROM roles WHERE kind = 'primary' AND is_administrator = 0)
+      AND role_id NOT IN (SELECT id FROM roles WHERE is_administrator = 1)
       AND role_id <> (SELECT s.primary_role_id FROM staff s WHERE s.id = users.staff_id)
   `);
 
-  if (convertedHolders || backfilled || removedPositions.length) {
+  /*
+   * ── 8. One name, one lane ────────────────────────────────────────────────
+   *
+   * The roles list had grown three kinds of row that should not be in it:
+   *
+   *   · "<Post> (from position)" — profiles carried over when the old
+   *     Position tab was folded into access control. They were a safety net
+   *     for that upgrade and are only clutter now.
+   *   · Grades that had also been created as position profiles, so
+   *     "Biomedical Scientist" appeared beside "Medical Laboratory
+   *     Scientist" and nobody could say which was which.
+   *   · "Quality Team Member", which existed as BOTH a post and a profile.
+   *
+   * Each is removed, and anything pointing at it is moved first: an account
+   * on one goes to its holder's grade, a post mapped to one is unmapped. A
+   * row that something still depends on is left alone and reported rather
+   * than deleted out from under a laboratory.
+   */
+  const retiredRoles: string[] = [];
+  const retiredPosts: string[] = [];
+  try {
+    // 8a. "Quality Team Member" is no longer a post.
+    for (const post of database.prepare("SELECT id, title FROM positions WHERE title = 'Quality Team Member' COLLATE NOCASE")
+      .all() as Array<{ id: number; title: string }>) {
+      database.prepare("UPDATE staff_position_assignments SET is_active = 0, ends_at = CURRENT_TIMESTAMP WHERE position_id = ? AND is_active = 1").run(post.id);
+      database.prepare('UPDATE positions SET reports_to_position_id = NULL WHERE reports_to_position_id = ?').run(post.id);
+      database.prepare('DELETE FROM staff_position_assignments WHERE position_id = ?').run(post.id);
+      try { database.prepare('DELETE FROM positions WHERE id = ?').run(post.id); retiredPosts.push(post.title); }
+      catch { database.prepare('UPDATE positions SET is_active = 0 WHERE id = ?').run(post.id); }
+    }
+
+    // 8b. An account on a position profile goes back to its holder's grade.
+    database.exec(`
+      UPDATE users SET role_id = (SELECT s.primary_role_id FROM staff s WHERE s.id = users.staff_id)
+      WHERE staff_id IS NOT NULL
+        AND (SELECT s.primary_role_id FROM staff s WHERE s.id = users.staff_id) IS NOT NULL
+        AND role_id IN (SELECT id FROM roles WHERE IFNULL(kind, 'position') <> 'primary' AND is_administrator = 0)
+    `);
+
+    // 8c. The rows themselves, where nothing is left pointing at them.
+    const doomed = (database.prepare(`SELECT id, name FROM roles
+        WHERE is_administrator = 0 AND IFNULL(kind, 'position') <> 'primary'`)
+      .all() as Array<{ id: number; name: string }>)
+      .filter(r => /\(from position\)\s*$/i.test(r.name)
+        || /^quality\s*team\s*member$/i.test(r.name.trim())
+        || isBenchGradeTitle(r.name));
+    for (const role of doomed) {
+      const held = (database.prepare('SELECT COUNT(*) AS n FROM users WHERE role_id = ?').get(role.id) as { n: number }).n;
+      const graded = (database.prepare('SELECT COUNT(*) AS n FROM staff WHERE primary_role_id = ?').get(role.id) as { n: number }).n;
+      if (held > 0 || graded > 0) continue;        // somebody still depends on it; leave it and say nothing false
+      database.prepare('UPDATE positions SET access_profile_role_id = NULL WHERE access_profile_role_id = ?').run(role.id);
+      try { database.prepare('UPDATE approval_route_steps SET role_id = NULL WHERE role_id = ?').run(role.id); }
+      catch { /* a build without approval routes has nothing to clear */ }
+      database.prepare('DELETE FROM role_permissions WHERE role_id = ?').run(role.id);
+      try { database.prepare('DELETE FROM roles WHERE id = ?').run(role.id); retiredRoles.push(role.name); }
+      catch { /* something unforeseen still points at it: leave it in place */ }
+    }
+  } catch { /* the lanes matter more than the tidying; never fail the start-up */ }
+
+  if (convertedHolders || backfilled || removedPositions.length || retiredRoles.length || retiredPosts.length) {
     try {
       database.prepare('INSERT INTO audit_logs (actor_user_id, action, entity, new_value) VALUES (NULL, ?, ?, ?)')
         .run('primary_roles_migrated', 'roles', JSON.stringify({
-          convertedHolders, backfilled, removedPositions,
+          convertedHolders, backfilled, removedPositions, retiredRoles, retiredPosts,
         }));
     } catch { /* the migration matters, the note about it does not */ }
-    console.log(`[migrate] primary roles: ${backfilled} staff classified, ${convertedHolders} from a bench post, ${removedPositions.length} bench position(s) removed`);
+    console.log(`[migrate] primary roles: ${backfilled} staff classified, ${convertedHolders} from a bench post, `
+      + `${removedPositions.length + retiredPosts.length} position(s) removed, ${retiredRoles.length} duplicate profile(s) retired`);
   }
 }
 
