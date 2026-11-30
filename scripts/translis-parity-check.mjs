@@ -32,7 +32,7 @@
  *
  *   npm run check:translis-parity
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, basename, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -320,6 +320,63 @@ console.log('--------------------------------------------------');
     unconsidered.length
       ? `${unconsidered.join(', ')} are installed by SECHLIMS only. Add each to TransLis, or to the list in this check with a reason.`
       : '');
+}
+
+/* ===========================================================================
+   What the installed TransLis actually carries
+   ---------------------------------------------------------------------------
+   build-resources is a BUILD resource: electron-builder takes the application
+   icon out of it and packages none of it. The tray icon is read from disk at
+   RUNTIME, so reading it from there meant it was absent in an installed
+   TransLis, the empty fallback was taken, and the entry sat in the Windows
+   tray with a tooltip and no icon.
+   ========================================================================= */
+console.log('\nThe tray icon reaches the installed application');
+console.log('-----------------------------------------------');
+{
+  const main = read('translis/electron/main.ts');
+  const copier = read('scripts/copy-translis-preload.mjs');
+  const builder = JSON.parse(read('electron-builder.translis.json'));
+
+  /*
+   * build-resources may still be named, as the fallback for a source tree
+   * that has not been through the build. What must not happen is reading it
+   * FIRST, or only: packaged, it is not there.
+   */
+  const code = main.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const beside = code.indexOf("path.join(here, 'tray.png')");
+  const resource = code.indexOf('build-resources');
+  check('the tray icon copied beside main.js is what is read',
+    beside >= 0, 'main.ts never looks for tray.png beside main.js');
+  check('and it is tried before the build resource, which is not packaged',
+    beside >= 0 && (resource < 0 || beside < resource),
+    `beside at ${beside}, build-resources at ${resource}`);
+
+  check('the build copies it beside main.js', /tray\.png/.test(copier),
+    'scripts/copy-translis-preload.mjs does not copy the tray icon');
+
+  const source = join(ROOT, 'build-resources/translis/tray.png');
+  check('the icon the build copies exists', existsSync(source), source);
+  if (existsSync(source)) {
+    const bytes = readFileSync(source);
+    check('and is a PNG with something in it',
+      bytes.length > 200 && bytes[0] === 0x89 && bytes.toString('latin1', 1, 4) === 'PNG',
+      `${bytes.length} bytes`);
+  }
+
+  /*
+   * The copied file has to fall inside a packaging glob, or it is copied in
+   * the build and then left out of the installer — which looks exactly like
+   * the fault it fixes.
+   */
+  const packaged = (builder.files ?? []).some(pattern =>
+    typeof pattern === 'string' && !pattern.startsWith('!')
+    && pattern.startsWith('dist-translis-electron/'));
+  check('and the output it is copied into is packaged',
+    packaged, JSON.stringify(builder.files));
+  check('with nothing excluding images from it',
+    !(builder.files ?? []).some(p => typeof p === 'string' && p.startsWith('!') && /png|\*\.\{/.test(p)),
+    JSON.stringify((builder.files ?? []).filter(p => typeof p === 'string' && p.startsWith('!'))));
 }
 
 /* ------------------------------------------------------------------ summary */

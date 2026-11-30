@@ -275,12 +275,41 @@ function startedHidden(): boolean {
   return process.argv.includes('--hidden');
 }
 
+/**
+ * The icon the tray entry shows.
+ *
+ * It is read from disk at runtime, and it used to be read out of
+ * build-resources — which is a BUILD resource. electron-builder takes the
+ * application icon from there and packages none of it, and the path was
+ * resolved from the compiled main.js as though the two sat together, which
+ * they never did. So the file was absent in dev and absent again in an
+ * installed TransLis, the empty fallback was taken every time, and the entry
+ * sat in the Windows tray with its tooltip and no icon.
+ *
+ * It is now copied beside main.js at build time, as the preload is, and read
+ * from there. The source in build-resources is still the one icon: the build
+ * copies it rather than a second file being kept in step by hand.
+ */
+function trayIcon() {
+  const candidates = [
+    // Packaged, and in the compiled output during development.
+    path.join(here, 'tray.png'),
+    // Running from a source tree that has not been through the build step.
+    path.resolve(here, '../../../build-resources/translis/tray.png'),
+  ];
+  for (const candidate of candidates) {
+    if (!fs.existsSync(candidate)) continue;
+    const image = nativeImage.createFromPath(candidate);
+    // A file that is not a readable image loads as an empty one.
+    if (!image.isEmpty()) return image;
+  }
+  // A tray entry with no icon still carries its menu, and a missing icon must
+  // not stop the application starting.
+  return nativeImage.createEmpty();
+}
+
 function createTray() {
-  // An empty image rather than none: a tray entry with no icon still carries
-  // its menu, and a missing icon file must not stop the application starting.
-  const iconPath = path.resolve(here, '../../build-resources/translis/tray.png');
-  const image = fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
-  tray = new Tray(image);
+  tray = new Tray(trayIcon());
   tray.setToolTip('TransLis — receiving from the analysers');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open TransLis', click: show },
