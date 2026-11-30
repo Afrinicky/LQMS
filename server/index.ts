@@ -82,7 +82,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { ensureDataDirs, getDb } from './db/database.js';
 import { installModelRegistry } from './services/instrumentModels.js';
-import { installIdentityRules, installReportingPrecision } from './services/identityRules.js';
+import { installExtremeLimits, installIdentityRules, installReportingPrecision } from './services/identityRules.js';
 import { installFormulaStore } from './services/clinicalFormulaStore.js';
 import { seedShippedIntervals } from './services/resultFiller/referenceRanges.js';
 import { startBackgroundServices } from './services/backgroundJobs.js';
@@ -133,6 +133,11 @@ export function createApiServer() {
    * filler, the report and the bridge all write a reading the same way.
    */
   installReportingPrecision(getDb);
+  /*
+   * The results too extreme to build a calculation on. Loaded here so the
+   * filler and the engine hold the same figure back.
+   */
+  installExtremeLimits(getDb);
   /*
    * The formulae for parameters no analyser measures. The built-in catalogue
    * serves until a laboratory edits, disables or adds to it.

@@ -28,6 +28,7 @@ import { evaluateFormula } from './formulaEngine.js';
 import { activeFormulas, type ClinicalFormula } from './clinicalFormulas.js';
 import { reconcileUnit } from './unitReconcile.js';
 import { decimalsFor, formatResult } from './reportingPrecision.js';
+import { judgeReading, findingToken, type ExtremeFinding } from './extremeValues.js';
 import { analyteKey } from './formIntelligence.js';
 import { canonicalAnalyte } from './formIntelligence.js';
 import type { PatientContext } from './patientContext.js';
@@ -71,6 +72,12 @@ export interface PendingCalculation {
   missingPatient: string[];
   /** A guard that did not hold, where that is why nothing was produced. */
   note: string | null;
+  /**
+   * Readings too extreme to calculate from, which a person has not yet
+   * agreed to. Present means this is held FOR AN ANSWER, not for a missing
+   * input: everything it needs is here, and somebody has to look first.
+   */
+  extremes?: ExtremeFinding[];
 }
 
 export interface CalculationOutcome {
@@ -132,11 +139,18 @@ export function calculate(options: {
   manual?: Record<string, number>;
   /** Parameters the analyser measured, which are never recalculated. */
   measured?: Set<string>;
+  /**
+   * Tokens from extreme readings a person has looked at and accepted. A
+   * token carries the value, so agreeing to a creatinine of 8 on this
+   * specimen says nothing about the next specimen's 4.
+   */
+  confirmedExtremes?: string[];
 }): CalculationOutcome {
   const results: CalculatedResult[] = [];
   const pending: PendingCalculation[] = [];
   const { vars: patientVars, used: patientUsed } = patientVariables(options.patient ?? null, options.manual ?? {});
   const measured = options.measured ?? new Set<string>();
+  const agreed = new Set(options.confirmedExtremes ?? []);
 
   for (const formula of activeFormulas(options.formulas)) {
     const identity = { formulaKey: formula.key, analyte: formula.name, aliases: formula.aliases, unit: formula.unit };
@@ -147,6 +161,9 @@ export function calculate(options: {
     const vars: Record<string, number> = { ...patientVars };
     const inputs: CalculatedResult['inputs'] = [];
     const missingResults: string[] = [];
+    // Readings this equation depends on that are outside the laboratory's
+    // limits and have not been agreed to.
+    const extremes: ExtremeFinding[] = [];
 
     for (const input of formula.inputs) {
       const reading = findReading(options.readings, input.analyte);
@@ -169,6 +186,26 @@ export function calculate(options: {
 
       const numeric = Number(harmonised.unroundedValue ?? harmonised.value);
       if (!Number.isFinite(numeric)) { missingResults.push(input.analyte); continue; }
+
+      /*
+       * Judged AS THE ANALYSER SENT IT first, and then as the equation uses
+       * it.
+       *
+       * Two equations can want the same analyte in different units: the SI
+       * urea:creatinine ratio works in mmol/L and CKD-EPI in mg/dL, so a
+       * limit checked only after conversion fires for one and not the other
+       * — which held the eGFR on an impossible creatinine and let the ratio
+       * built on the same figure through at 938. The received reading is one
+       * number whatever is about to be done with it, so that is what is
+       * judged, and the message quotes what the bench will recognise.
+       */
+      const extreme = judgeReading(input.analyte, reading.unit, reading.value)
+        ?? judgeReading(input.analyte, input.unit, numeric);
+      if (extreme && !agreed.has(findingToken(extreme))
+        && !extremes.some(seen => findingToken(seen) === findingToken(extreme))) {
+        extremes.push(extreme);
+      }
+
       vars[input.name] = numeric;
       inputs.push({
         name: input.name,
@@ -183,6 +220,26 @@ export function calculate(options: {
     const missingPatient = patientGaps(formula, vars);
     if (missingResults.length || missingPatient.length) {
       pending.push({ ...identity, missingResults, missingPatient, note: null });
+      continue;
+    }
+
+    /*
+     * Everything this equation needs is here, and one of its inputs is a
+     * figure no calculation should be built on without somebody looking.
+     *
+     * Held rather than refused: a laboratory that has looked and means it
+     * says so, and the result is then produced. Nothing else waits — the
+     * measured values fill as usual, and only the calculations that actually
+     * depend on the extreme reading are held.
+     */
+    if (extremes.length) {
+      pending.push({
+        ...identity,
+        missingResults: [],
+        missingPatient: [],
+        note: extremes.map(e => e.message).join(' '),
+        extremes,
+      });
       continue;
     }
 

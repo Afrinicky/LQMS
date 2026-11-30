@@ -282,8 +282,21 @@ export function mergePatient(options: {
   const lisSex = readSex(lis.sex);
   const analyserSex = readSex(analyser.sex);
   const manualSex = readSex(manual.sex);
+  /*
+   * The page is the patient's record. The analyser holds whatever was typed
+   * at the bench, which is often a short form, often stale and sometimes
+   * somebody else's.
+   *
+   * So where the two disagree the page is taken and the analyser's value is
+   * IGNORED — not flagged. A warning beside a detail the system has already
+   * decided correctly is noise on a panel whose whole purpose is speed, and
+   * it was appearing on patients whose page said exactly the right thing.
+   * The disagreement is still written down, as a note, because it belongs on
+   * the record; it is simply not raised as a question.
+   */
   if (lisSex && analyserSex && lisSex !== analyserSex) {
-    out.conflicts.push({ field: 'sex', lis: lisSex, analyser: analyserSex });
+    out.notes.push(`The analyser was given the sex as ${analyserSex === 'F' ? 'Female' : 'Male'}; `
+      + `the page says ${lisSex === 'F' ? 'Female' : 'Male'}. The page is used.`);
   }
   out.sex = pick('sex', [['manual', manualSex], ['lis', lisSex], ['analyser', analyserSex]]);
 
@@ -295,17 +308,18 @@ export function mergePatient(options: {
   /*
    * An age the analyser was given is kept and used — many are told the age at
    * the bench, and it is the only one there is when the register has no date
-   * of birth. Where both state one and they differ, the register is taken and
-   * the disagreement is reported, as for any other detail.
+   * of birth. Where both state one and they differ, the register is taken.
    */
   if (lisAge !== null && analyserAge !== null && lisAge !== analyserAge) {
-    out.conflicts.push({ field: 'age', lis: String(lisAge), analyser: String(analyserAge) });
+    out.notes.push(`The analyser was given an age of ${analyserAgeDetail?.label ?? analyserAge}; `
+      + `the page says ${lisAgeDetail?.label ?? lisAge}. The page is used.`);
   }
   const lisBirth = readBirthDate(lis.birthDate, lisAge, specimen);
   const analyserBirth = readBirthDate(analyser.birthDate, analyserAge, specimen);
   const manualBirth = readBirthDate(manual.birthDate, readAge(manual.age), specimen);
   if (lisBirth.date && analyserBirth.date && lisBirth.date !== analyserBirth.date) {
-    out.conflicts.push({ field: 'birthDate', lis: lisBirth.date, analyser: analyserBirth.date });
+    out.notes.push(`The analyser was given a date of birth of ${analyserBirth.date}; `
+      + `the page says ${lisBirth.date}. The page is used.`);
   }
   /*
    * An analyser's date of birth is discarded where it disagrees with the age

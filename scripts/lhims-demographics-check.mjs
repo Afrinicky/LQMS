@@ -34,6 +34,10 @@ import { fileURLToPath } from 'node:url';
 import { parseAge, ageAt, agesAgree } from '../shared/constants/patientAge.ts';
 import { mergePatient, splitName } from '../shared/constants/patientContext.ts';
 import { shapeOf } from '../server/services/resultFiller/pageMemory.ts';
+import { canonicalAnalyte, matchAnalyte, MATCH_FILL_THRESHOLD } from '../shared/constants/formIntelligence.ts';
+import { BUILT_IN_FORMULAS } from '../shared/constants/clinicalFormulas.ts';
+
+const seenFormulas = new Set();
 
 let pass = 0;
 let fail = 0;
@@ -162,6 +166,67 @@ check('an infant stays an infant through the merge',
   infant.age === 0 && infant.ageDetail?.label === '11 months', JSON.stringify(infant.ageDetail));
 
 /* ============================================================================
+   The analyser is ignored where the page has spoken
+   ========================================================================= */
+console.log('\nA disagreement is not a question');
+console.log('--------------------------------');
+/*
+ * The bench saw "Female - 29 years AGE DIFFERS" on a patient whose page said
+ * exactly 29. The system had already decided correctly and was warning about
+ * it anyway, on a panel whose whole purpose is speed. The page is the
+ * patient's record: where the analyser disagrees it is ignored, and the
+ * disagreement is written down rather than raised.
+ */
+const disagreeing = mergePatient({
+  lis: { sex: 'Female', age: '32 Year(s)', birthDate: '05-03-1994' },
+  analyser: { sex: 'Male', age: '0', birthDate: '2026-06-01' },
+  specimenDate: '2026-11-30 14:24',
+});
+check('the page decides the age', disagreeing.age === 32, String(disagreeing.age));
+check('the page decides the sex', disagreeing.sex === 'F', String(disagreeing.sex));
+check('the page decides the date of birth', disagreeing.birthDate === '1994-03-05', String(disagreeing.birthDate));
+check('and nothing is raised as a conflict', disagreeing.conflicts.length === 0,
+  JSON.stringify(disagreeing.conflicts));
+check('while the disagreement is still on the record',
+  disagreeing.notes.some(n => /analyser/i.test(n) && /page is used/i.test(n)),
+  JSON.stringify(disagreeing.notes));
+
+/* ============================================================================
+   Every calculated parameter can reach its box
+   ========================================================================= */
+console.log('\nA calculated parameter is matched like a measured one');
+console.log('------------------------------------------------------');
+/*
+ * The eGFR populated on some service templates and not others. A calculated
+ * result is matched to its box by the same dictionary as a measured one, and
+ * nine of the fifteen were not in it — so they filled only where a form
+ * happened to spell the row close enough to the equation's own name. A
+ * template writing "E.G.F.R" or the name in full was silently left blank.
+ */
+for (const formula of BUILT_IN_FORMULAS) {
+  if (seenFormulas.has(formula.name)) continue;
+  seenFormulas.add(formula.name);
+  check(`${formula.name} is in the dictionary`, canonicalAnalyte(formula.name) !== null,
+    'a form asking for it by another name cannot be matched');
+}
+for (const [calculated, field] of [
+  ['eGFR', 'E.G.F.R'],
+  ['eGFR', 'ESTIMATED GLOMERULAR FILTRATION RATE'],
+  ['eGFR', 'eGFR (CKD-EPI)'],
+  ['Urea creatinine ratio', 'UREA/CREATININE RATIO'],
+  ['Corrected calcium', 'ADJUSTED CALCIUM'],
+  ['Non-HDL cholesterol', 'NON-HDL'],
+  ['Transferrin saturation', 'TSAT'],
+]) {
+  check(`${calculated} reaches a box labelled ${field}`,
+    matchAnalyte(calculated, calculated, field).score >= MATCH_FILL_THRESHOLD,
+    String(matchAnalyte(calculated, calculated, field).score));
+}
+/* Still conservative: an abbreviation two parameters share is left out. */
+check('A/G is still refused, being an antigen elsewhere',
+  matchAnalyte('Albumin globulin ratio', 'Albumin globulin ratio', 'A/G RATIO').score < MATCH_FILL_THRESHOLD);
+
+/* ============================================================================
    The memory keeps no patient detail
    ========================================================================= */
 console.log('\nWhat the memory is allowed to keep');
@@ -190,6 +255,10 @@ const PAGE = `<!doctype html><html><body>
   <div class="col-photo">
     <img alt=""><div class="pid">AS-A07-BBB1234</div>
     <span class="label label-danger">GHS 100.00 Due</span>
+  </div>
+  <div class="col-admin-name">
+    <label><b>Patient Name</b></label>
+    <select><option>Select Patient Name</option><option>AKUA BOATENG MENSAH</option></select>
   </div>
   <div class="col-basics">
     <h4>AKUA BOATENG MENSAH</h4>
@@ -277,6 +346,7 @@ const harness = memory => `
   ${liftBlock(/const SEX_SHAPE = .*;/, 'SEX_SHAPE')}
   ${liftBlock(/const DATE_SHAPE = .*;/, 'DATE_SHAPE')}
   ${liftBlock(/const NOT_A_NAME = .*;/, 'NOT_A_NAME')}
+  ${liftBlock(/const PLACEHOLDER = .*;/, 'PLACEHOLDER')}
   ${liftBlock(/const FIELD_SHAPES = \{[\s\S]*?\n  \};/, 'FIELD_SHAPES')}
   let demographicsTrace = [];
   ${lift('looksLikeName')}
@@ -304,6 +374,14 @@ try {
   const read = first.out;
 
   check('the whole name is read off the page', read.patientName === 'AKUA BOATENG MENSAH', String(read.patientName));
+  /*
+   * LHIMS puts a Patient Name dropdown on the result page whose first option
+   * reads "Select Patient Name", and the caption walk took that as the
+   * patient — so the panel named the dropdown's instruction where the page's
+   * own heading said who the patient was.
+   */
+  check('a dropdown\u2019s own instruction is not taken for a name',
+    read.patientName !== 'Select Patient Name', String(read.patientName));
   check('and split into its parts',
     read.firstName === 'AKUA' && read.middleNames === 'BOATENG' && read.lastName === 'MENSAH',
     JSON.stringify([read.firstName, read.middleNames, read.lastName]));

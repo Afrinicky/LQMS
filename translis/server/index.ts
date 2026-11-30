@@ -39,7 +39,7 @@ import { transmissionReportRoutes } from '../../server/routes/transmissionReport
 import { optionalAuth } from '../../server/middleware/auth.js';
 import { ensureDataDirs, getDb } from '../../server/db/database.js';
 import { installModelRegistry } from '../../server/services/instrumentModels.js';
-import { installIdentityRules, installReportingPrecision } from '../../server/services/identityRules.js';
+import { installExtremeLimits, installIdentityRules, installReportingPrecision } from '../../server/services/identityRules.js';
 import { installFormulaStore } from '../../server/services/clinicalFormulaStore.js';
 import { SignatureRequiredError } from '../../server/services/signatureService.js';
 
@@ -96,6 +96,11 @@ export function createTransLisServer() {
    */
   installIdentityRules(getDb);
   installReportingPrecision(getDb);
+  /*
+   * The results too extreme to build a calculation on. Loaded here so the
+   * filler and the engine hold the same figure back.
+   */
+  installExtremeLimits(getDb);
   installFormulaStore(getDb);
 
   const app = express();

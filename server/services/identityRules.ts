@@ -18,6 +18,10 @@ import {
 import {
   MAX_DECIMALS, precisionOverrides, setPrecisionOverrides,
 } from '../../shared/constants/reportingPrecision.js';
+import {
+  DEFAULT_EXTREME_LIMITS, extremeLimits, limitsAreCustom, normaliseLimits, setExtremeLimits,
+  type ExtremeLimit,
+} from '../../shared/constants/extremeValues.js';
 
 type DB = any;
 type DbGetter = () => DB;
@@ -218,4 +222,48 @@ export function saveFillerDisplay(getDb: DbGetter, input: Partial<FillerDisplay>
       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`)
     .run(DISPLAY_KEY, JSON.stringify(next));
   return next;
+}
+
+/* ============================================================================
+   Results too extreme to calculate from
+   ----------------------------------------------------------------------------
+   Held exactly as the reporting-precision overrides are: a module-level list
+   the host fills from the database before it serves anything, and replaces
+   when an administrator saves. Unset, the built-in limits apply.
+   ========================================================================= */
+const EXTREMES_KEY = 'calculation.extremeLimits';
+
+/** Adopt the stored limits. Safe before anything has been saved. */
+export function installExtremeLimits(getDb: DbGetter): ExtremeLimit[] {
+  try {
+    const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(EXTREMES_KEY) as
+      { value: string } | undefined;
+    setExtremeLimits(row?.value ? normaliseLimits(JSON.parse(row.value)) : null);
+  } catch {
+    setExtremeLimits(null);
+  }
+  return extremeLimits();
+}
+
+export function currentExtremeLimits(): { limits: ExtremeLimit[]; custom: boolean; defaults: ExtremeLimit[] } {
+  return { limits: extremeLimits(), custom: limitsAreCustom(), defaults: DEFAULT_EXTREME_LIMITS };
+}
+
+/**
+ * Save and adopt. Passing nothing at all restores the built-in limits rather
+ * than leaving a laboratory with none, because none means every impossible
+ * figure calculates silently.
+ */
+export function saveExtremeLimits(getDb: DbGetter, raw: unknown): ExtremeLimit[] {
+  const next = raw === null || raw === undefined ? null : normaliseLimits(raw);
+  if (next === null || !next.length) {
+    getDb().prepare('DELETE FROM settings WHERE key = ?').run(EXTREMES_KEY);
+    setExtremeLimits(null);
+    return extremeLimits();
+  }
+  getDb().prepare(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`)
+    .run(EXTREMES_KEY, JSON.stringify(next));
+  setExtremeLimits(next);
+  return extremeLimits();
 }
