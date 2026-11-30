@@ -213,6 +213,8 @@ const harness = `
   ${lift('pad')}
   ${lift('readSampleDetails')}
   ${lift('detectDemographics')}
+  ${lift('blockText')}
+  ${lift('holdsIdentifier')}
   ${lift('readPatientHeader')}
   return detectDemographics([]);
 `;

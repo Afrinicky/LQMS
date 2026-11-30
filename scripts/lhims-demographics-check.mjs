@@ -334,8 +334,9 @@ function liftBlock(pattern, what) {
   return match[0];
 }
 
-const harness = memory => `
+const harness = (memory, patientId = 'AS-A07-BBB1234') => `
   const MEMORY = ${JSON.stringify(memory)};
+  const PATIENT_ID = ${JSON.stringify(patientId)};
   const squash = v => String(v ?? '').replace(/[\\u00a0\\s]+/g, ' ').trim();
   const elements = { host: null };
   const state = { adapter: { memory: MEMORY } };
@@ -364,9 +365,11 @@ const harness = memory => `
   ${lift('isoFromLoose')}
   ${lift('pad')}
   ${lift('readSampleDetails')}
+  ${lift('blockText')}
+  ${lift('holdsIdentifier')}
   ${lift('readPatientHeader')}
   ${lift('detectDemographics')}
-  const out = detectDemographics([{ kind: 'patient', value: 'AS-A07-BBB1234', label: 'Patient' }]);
+  const out = detectDemographics([{ kind: 'patient', value: PATIENT_ID, label: 'Patient' }]);
   return { out, trace: demographicsTrace };
 `;
 
@@ -464,6 +467,89 @@ try {
     JSON.stringify(moved.out));
   check('and the place that stopped working is reported as a miss',
     moved.trace.some(e => e.missed), JSON.stringify(moved.trace.filter(e => e.missed)));
+  /* ============================================================================
+     The patient on the page, not another patient on the page
+     ----------------------------------------------------------------------------
+     A result page carries more than one person's details. A picker, a previous
+     -visits list or an inline editor can hold a name, a sex, an age and a date
+     in a tighter block than the patient's own — and the block with the most of
+     those, tightest first, was then somebody else.
+
+     The bench saw "Female - 18 months" and a stranger's name on a male infant.
+     Sex drives eGFR and every paediatric reference interval.
+     ========================================================================= */
+  console.log('\nThe block that is actually this patient');
+  console.log('---------------------------------------');
+
+  const CROWDED = `<!doctype html><html><body>
+  <div class="picker">
+    <span>Nana Othername</span>
+    <span>Female</span>
+    <span>34 Year(s)</span>
+    <span>03-03-1992</span>
+  </div>
+  <div class="row">
+    <div class="col-photo"><div class="pid">AR-A05-TEST9999</div></div>
+    <div class="col-basics">
+      <h4>KWAME TESTPATIENT ADDO</h4>
+      <div>Male
+        <select name="sex"><option>Select Gender</option><option selected>Male</option><option>Female</option></select>
+      </div>
+      <div>- 18 Month(s)</div>
+      <div>28-05-2025</div>
+    </div>
+    <div class="col-admin"><div><b>Attendance Date:</b> 28-11-2026</div></div>
+  </div>
+  </body></html>`;
+
+  {
+    await page.setContent(CROWDED);
+    const crowded = (await page.evaluate(new Function(harness([], 'AR-A05-TEST9999')))).out;
+
+    check('the sex is this patient\u2019s, not another row\u2019s',
+      crowded.sex === 'Male', String(crowded.sex));
+    check('the name is this patient\u2019s', crowded.patientName === 'KWAME TESTPATIENT ADDO',
+      String(crowded.patientName));
+    check('the age is this patient\u2019s', crowded.age === '18 Month(s)', String(crowded.age));
+    check('and the date of birth is this patient\u2019s',
+      crowded.birthDate === '28-05-2025', String(crowded.birthDate));
+
+    const asInfant = mergePatient({ lis: crowded, analyser: {}, specimenDate: '2026-11-28 15:02' });
+    check('so the merged patient is a male infant',
+      asInfant.sex === 'M' && asInfant.ageDetail?.label === '18 months',
+      JSON.stringify([asInfant.sex, asInfant.ageDetail?.label]));
+
+    /*
+     * A control's options are the choices on offer, not this patient's
+     * details. An inline sex editor listing Female before Male contributed
+     * both words to the block, and the first one found won.
+     */
+    await page.setContent(`<!doctype html><html><body><div class="row">
+      <div class="pid">AR-A05-TEST9999</div>
+      <h4>KOFI TESTPATIENT</h4>
+      <div>Sex:
+        <select name="sex"><option>Female</option><option selected>Male</option></select>
+      </div>
+      <div>18 Month(s)</div><div>28-05-2025</div>
+    </div></body></html>`);
+    const chooser = (await page.evaluate(new Function(harness([], 'AR-A05-TEST9999')))).out;
+    check('an unselected option is not read as the patient\u2019s sex',
+      chooser.sex === 'Male', String(chooser.sex));
+
+    /*
+     * textContent runs adjacent elements together, so a sex in its own span
+     * beside a name in another read as "MensahMale" and the word boundary
+     * that finds it was not there.
+     */
+    await page.setContent('<!doctype html><html><body><div class="row">'
+      + '<div class="pid">AR-A05-TEST9999</div>'
+      + '<span>AMA TESTPATIENT</span><span>Female</span><span>18 Month(s)</span><span>28-05-2025</span>'
+      + '</div></body></html>');
+    const abutting = (await page.evaluate(new Function(harness([], 'AR-A05-TEST9999')))).out;
+    check('details in abutting elements are still read',
+      abutting.sex === 'Female' && abutting.age === '18 Month(s)',
+      JSON.stringify([abutting.sex, abutting.age]));
+  }
 } finally {
   await browser.close();
 }
