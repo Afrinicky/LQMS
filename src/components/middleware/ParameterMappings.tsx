@@ -1428,6 +1428,7 @@ function CalculatedParameters({ onError, onNotice, mayEdit, mayRemove }: {
 
   return (
     <>
+      <ExtremeLimits {...{ onError, onNotice, mayEdit }} />
       <Panel
         title="Calculated parameters"
         subtitle="Parameters worked out from results and patient details rather than measured. Each populates its box alongside the measured results."
@@ -1679,6 +1680,122 @@ function ReportingPrecision({ onError, onNotice, mayEdit }: {
           </div>
         </div>
       )}
+    </Panel>
+  );
+}
+
+
+/* ============================================================================
+   Results too extreme to calculate from
+   ----------------------------------------------------------------------------
+   A urea:creatinine ratio divided by a creatinine of 8 umol/L is
+   arithmetically fine and clinically meaningless: a diluted sample, a short
+   draw, a decimal point in the wrong place. The ratio built on it reaches a
+   patient's record looking like a finding.
+
+   A reading outside these limits does not silently produce a calculated
+   result. Everything that does not depend on it still populates, and the
+   calculations that do are held on the panel with the reason, for the person
+   at the bench to confirm or leave.
+   ========================================================================= */
+interface ExtremeLimit {
+  analyte: string;
+  unit: string;
+  low: number | null;
+  high: number | null;
+  note: string;
+}
+
+const BLANK_LIMIT: ExtremeLimit = { analyte: '', unit: '', low: null, high: null, note: '' };
+
+function ExtremeLimits({ onError, onNotice, mayEdit }: {
+  onError: (message: string | null) => void;
+  onNotice: (message: string) => void;
+  mayEdit: boolean;
+}) {
+  const [limits, setLimits] = useState<ExtremeLimit[] | null>(null);
+  const [custom, setCustom] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api<{ limits: ExtremeLimit[]; custom: boolean }>('/result-filler/extreme-limits');
+      setLimits(data.limits);
+      setCustom(data.custom);
+    } catch { /* the panel simply does not appear */ }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  if (!limits) return null;
+
+  const edit = (index: number, patch: Partial<ExtremeLimit>) =>
+    setLimits(current => (current ?? []).map((row, i) => (i === index ? { ...row, ...patch } : row)));
+
+  const number = (value: string): number | null => (value.trim() === '' ? null : Number(value));
+
+  async function save(next: ExtremeLimit[] | null) {
+    setBusy(true); onError(null);
+    try {
+      await api('/result-filler/extreme-limits', { method: 'PUT', body: JSON.stringify({ limits: next }) });
+      onNotice(next === null ? 'The built-in limits are back.' : 'Limits saved.');
+      await load();
+    } catch (e) { onError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <Panel
+      title="Results too extreme to calculate from"
+      subtitle={custom
+        ? 'Set by this laboratory. A reading outside these limits holds the calculations that depend on it until somebody at the bench confirms it.'
+        : 'The built-in limits. A reading outside them holds the calculations that depend on it until somebody at the bench confirms it.'}
+      actions={mayEdit && (
+        <>
+          <button className="btn ghost" disabled={busy} onClick={() => void save(null)}>Restore defaults</button>
+          <button className="btn ghost" disabled={busy}
+            onClick={() => setLimits(current => [...(current ?? []), { ...BLANK_LIMIT }])}>
+            <Plus size={13} /> Add a limit
+          </button>
+          <button className="btn" disabled={busy} onClick={() => void save(limits)}>Save</button>
+        </>
+      )}
+    >
+      {!limits.length ? <Note>No limit is set, so every figure calculates.</Note> : (
+        <table className="data-table mw-table">
+          <thead>
+            <tr><th>Parameter</th><th>Unit</th><th>Hold below</th><th>Hold above</th><th>What to tell the bench</th><th /></tr>
+          </thead>
+          <tbody>
+            {limits.map((row, index) => (
+              <tr key={index}>
+                <td><input value={row.analyte} disabled={!mayEdit} placeholder="CREATININE"
+                  onChange={e => edit(index, { analyte: e.target.value.toUpperCase() })} /></td>
+                <td><input value={row.unit} disabled={!mayEdit} placeholder="umol/L"
+                  onChange={e => edit(index, { unit: e.target.value })} /></td>
+                <td><input type="number" step="any" value={row.low ?? ''} disabled={!mayEdit}
+                  onChange={e => edit(index, { low: number(e.target.value) })} /></td>
+                <td><input type="number" step="any" value={row.high ?? ''} disabled={!mayEdit}
+                  onChange={e => edit(index, { high: number(e.target.value) })} /></td>
+                <td><input value={row.note} disabled={!mayEdit}
+                  onChange={e => edit(index, { note: e.target.value })} /></td>
+                <td>
+                  {mayEdit && (
+                    <button className="btn ghost" disabled={busy}
+                      onClick={() => setLimits(current => (current ?? []).filter((_, i) => i !== index))}>
+                      Remove
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <Note>
+        A limit is read against the unit beside it, so the same parameter needs one row per unit an analyser
+        may send it in: 15 umol/L and 0.17 mg/dL are the same creatinine. Leave a bound empty for no limit in
+        that direction.
+      </Note>
     </Panel>
   );
 }

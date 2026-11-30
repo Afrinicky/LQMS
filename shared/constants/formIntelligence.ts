@@ -211,7 +211,52 @@ export const ANALYTE_DICTIONARY: AnalyteEntry[] = [
   { canonical: 'LDH', discipline: 'chemistry', aliases: ['LACTATE DEHYDROGENASE'] },
   { canonical: 'CK', discipline: 'chemistry', aliases: ['CPK', 'CREATINE KINASE'] },
   { canonical: 'CK-MB', discipline: 'chemistry', aliases: ['CKMB', 'CK MB', 'CREATINE KINASE MB'] },
-  { canonical: 'EGFR', discipline: 'chemistry', aliases: ['E GFR', 'ESTIMATED GFR', 'GFR'] },
+  { canonical: 'EGFR', discipline: 'chemistry', aliases: [
+    'E GFR', 'E G F R', 'ESTIMATED GFR', 'GFR',
+    'ESTIMATED GLOMERULAR FILTRATION RATE', 'GLOMERULAR FILTRATION RATE',
+    'GFR ESTIMATED', 'EGFR CKD EPI', 'GFR CKD EPI',
+  ] },
+
+  /* --------------------------------------------------------------------------
+     The parameters nobody measures.
+     --------------------------------------------------------------------------
+     A calculated result is matched to its box by exactly the same code as a
+     measured one, so it needs its names here like anything else. Without them
+     it filled only where a form happened to spell the row close enough to the
+     equation's own name to pass the fuzzy match — so a renal template writing
+     "eGFR" was populated and one writing "E.G.F.R" or the name in full was
+     silently left blank, on the same analyser and the same patient.
+
+     As conservative as the rest of this table. A/G is left out: it is an
+     albumin/globulin ratio on a liver panel and an antigen elsewhere, and a
+     result filed under the wrong parameter is worse than one not filed.
+     ----------------------------------------------------------------------- */
+  { canonical: 'CREATININE CLEARANCE', discipline: 'chemistry', aliases: [
+    'CRCL', 'CR CL', 'CREAT CLEARANCE', 'COCKCROFT GAULT',
+  ] },
+  { canonical: 'UREA CREATININE RATIO', discipline: 'chemistry', aliases: [
+    'UREA CREAT RATIO', 'UREA CREATININE', 'RATIO UREA CREATININE',
+  ] },
+  { canonical: 'BUN CREATININE RATIO', discipline: 'chemistry', aliases: [
+    'BUN CREAT RATIO', 'BUN CR RATIO', 'BUN CREATININE',
+  ] },
+  { canonical: 'ANION GAP', discipline: 'chemistry', aliases: ['ANIONGAP', 'AG GAP'] },
+  { canonical: 'CORRECTED CALCIUM', discipline: 'chemistry', aliases: [
+    'ADJUSTED CALCIUM', 'CALCIUM CORRECTED', 'CALCIUM ADJUSTED',
+    'ALBUMIN CORRECTED CALCIUM', 'CORR CALCIUM', 'CA CORRECTED',
+  ] },
+  { canonical: 'ALBUMIN GLOBULIN RATIO', discipline: 'chemistry', aliases: [
+    'ALB GLOB RATIO', 'ALBUMIN GLOBULIN', 'ALB GLOBULIN RATIO', 'RATIO ALBUMIN GLOBULIN',
+  ] },
+  { canonical: 'NON HDL CHOLESTEROL', discipline: 'chemistry', aliases: [
+    'NON HDL', 'NONHDL', 'NONHDL CHOLESTEROL', 'NON HDL CHOL', 'CHOLESTEROL NON HDL',
+  ] },
+  { canonical: 'CHOLESTEROL HDL RATIO', discipline: 'chemistry', aliases: [
+    'CHOL HDL RATIO', 'TC HDL RATIO', 'TOTAL CHOLESTEROL HDL RATIO', 'CHOLESTEROL HDL',
+  ] },
+  { canonical: 'TRANSFERRIN SATURATION', discipline: 'chemistry', aliases: [
+    'TSAT', 'T SAT', 'TRANSFERRIN SAT', 'IRON SATURATION', 'SATURATION TRANSFERRIN',
+  ] },
 ];
 
 /** The same words in another order. `Calcium (Ionized)` is `Ionized calcium`. */

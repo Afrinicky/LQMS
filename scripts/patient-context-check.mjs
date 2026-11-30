@@ -87,8 +87,23 @@ const clash = mergePatient({
   analyser: { sex: 'Male', birthDate: '17-09-1984' },
   specimenDate: '2026-11-26',
 });
-check('a sex that disagrees is reported', clash.conflicts.some(c => c.field === 'sex'));
-check('a date of birth that disagrees is reported', clash.conflicts.some(c => c.field === 'birthDate'));
+/*
+ * The page is the patient's record and the analyser holds whatever was typed
+ * at the bench. Where they disagree the page is taken and the analyser's
+ * value is IGNORED — not raised. A warning beside a detail the system has
+ * already decided correctly is noise on a panel that exists for speed, and
+ * it was appearing on patients whose page said exactly the right thing.
+ *
+ * The disagreement is still written down, because it belongs on the record.
+ */
+check('a sex that disagrees is decided by the page, not raised',
+  clash.sex === 'F' && clash.conflicts.length === 0, JSON.stringify([clash.sex, clash.conflicts]));
+check('and is written down as a note',
+  clash.notes.some(n => /sex/i.test(n) && /page is used/i.test(n)), JSON.stringify(clash.notes));
+check('a date of birth that disagrees likewise',
+  clash.birthDate === '1995-11-11'
+  && clash.notes.some(n => /date of birth/i.test(n) && /page is used/i.test(n)),
+  JSON.stringify([clash.birthDate, clash.notes]));
 check('and the register is still what is used, having said so',
   clash.sex === 'F' && clash.birthDate === '1995-11-11');
 
@@ -111,10 +126,13 @@ check('an age the analyser sent is used when nothing else has one',
   fromAnalyser.age === 54 && fromAnalyser.sources.age === 'analyser', JSON.stringify(fromAnalyser.age));
 const ageClash = mergePatient({ lis: { age: '60 Year(s)' }, analyser: { age: '54' }, specimenDate: '2026-11-26' });
 check('where the two disagree the register is taken', ageClash.age === 60 && ageClash.sources.age === 'lis');
-check('and the disagreement is reported',
-  ageClash.conflicts.some(c => c.field === 'age'), JSON.stringify(ageClash.conflicts));
+check('and the disagreement is noted rather than raised',
+  ageClash.conflicts.length === 0
+  && ageClash.notes.some(n => /analyser was given an age/i.test(n)),
+  JSON.stringify([ageClash.conflicts, ageClash.notes]));
 const agreeing = mergePatient({ lis: { age: '60' }, analyser: { age: '60' }, specimenDate: '2026-11-26' });
-check('agreeing ages raise nothing', agreeing.conflicts.length === 0);
+check('agreeing ages raise nothing and say nothing', agreeing.conflicts.length === 0
+  && !agreeing.notes.some(n => /analyser was given an age/i.test(n)), JSON.stringify(agreeing.notes));
 const dated = mergePatient({
   lis: { birthDate: '05-03-1960', age: '66' }, analyser: { age: '40' }, specimenDate: '2026-11-26',
 });
@@ -180,6 +198,7 @@ const harness = `
   ${liftBlock(/const SEX_SHAPE = .*;/)}
   ${liftBlock(/const DATE_SHAPE = .*;/)}
   ${liftBlock(/const NOT_A_NAME = .*;/)}
+  ${liftBlock(/const PLACEHOLDER = .*;/)}
   ${liftBlock(/const FIELD_SHAPES = \{[\s\S]*?\n  \};/)}
   ${lift('looksLikeName')}
   ${lift('splitName')}

@@ -46,6 +46,7 @@ import { transmissionById, verifyIdentifier } from '../services/resultFiller/pen
 import {
   checkPattern, currentIdentityRules, saveIdentityRules,
   currentPrecisionOverrides, saveReportingPrecision,
+  currentExtremeLimits, saveExtremeLimits,
   currentFillerDisplay, saveFillerDisplay, DEFAULT_FILLER_DISPLAY,
 } from '../services/identityRules.js';
 import { MAX_DECIMALS, decimalsFor } from '../../shared/constants/reportingPrecision.js';
@@ -242,6 +243,14 @@ function derive(transmission: any, patient: PatientContext, body: any): Calculat
     const key = analyteKey(reading.analyte ?? reading.code ?? '');
     if (key) measured.add(key);
   }
+  /*
+   * Readings a person has looked at and accepted despite being outside the
+   * laboratory's limits. Each token carries the value, so an agreement is
+   * about this specimen's figure and not about the parameter in general.
+   */
+  const confirmedExtremes = Array.isArray(body?.confirmedExtremes)
+    ? body.confirmedExtremes.map((t: unknown) => String(t).slice(0, 80)).slice(0, 20)
+    : [];
   try {
     return calculate({
       formulas: allFormulas(),
@@ -249,6 +258,7 @@ function derive(transmission: any, patient: PatientContext, body: any): Calculat
       patient,
       manual,
       measured,
+      confirmedExtremes,
     });
   } catch {
     return { results: [], pending: [] };
@@ -1092,6 +1102,26 @@ export function resultFillerRoutes() {
    * that sends "SGPT" — and is taught here once rather than waiting for a new
    * extension to be built and distributed.
    */
+  /* ========================================================================
+     Results too extreme to calculate from
+     ------------------------------------------------------------------------
+     A urea:creatinine ratio divided by a creatinine of 8 umol/L is
+     arithmetically fine and clinically meaningless. The laboratory says
+     where that line is.
+     ======================================================================= */
+  router.get('/extreme-limits', requirePermission(F, 'view'), (_req, res) => {
+    res.json(currentExtremeLimits());
+  });
+
+  router.put('/extreme-limits', requirePermission(F, 'edit'), (req, res) => {
+    try {
+      saveExtremeLimits(getDb, req.body?.limits ?? null);
+      res.json(currentExtremeLimits());
+    } catch (error) {
+      res.status(400).json({ error: (error as Error).message });
+    }
+  });
+
   /* ========================================================================
      What the filler has learned about reading a form
      ======================================================================= */

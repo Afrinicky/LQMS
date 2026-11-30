@@ -587,6 +587,17 @@
    */
   const NOT_A_NAME = /^(basic information|patient details|patient|allergies|patient tags|sample details|membership type|blood group|is deceased|is pregnant|is staff patient|service parameters|lab result|lab report verification|male|female|none|nil|na|n\/a)$/i;
 
+  /*
+   * What a control says when nothing has been chosen in it.
+   *
+   * LHIMS puts a "Patient Name" dropdown on the result page whose first
+   * option reads "Select Patient Name", and the caption walk took that as the
+   * patient — so the panel showed "Select Patient Name" where the page's own
+   * heading said who the patient actually was. An instruction to the person
+   * using the form is never a value read off it.
+   */
+  const PLACEHOLDER = /^(--+\s*)?(please\s+)?(select|choose|pick|enter|search|type)\b|^(none selected|nothing selected|not selected|not set|not specified|--+)$/i;
+
   /**
    * Is this text a person's name?
    *
@@ -597,7 +608,7 @@
   function looksLikeName(text) {
     const value = squash(text);
     if (!value || value.length < 3 || value.length > 70) return false;
-    if (NOT_A_NAME.test(value)) return false;
+    if (NOT_A_NAME.test(value) || PLACEHOLDER.test(value)) return false;
     if (/\d/.test(value)) return false;
     if (!/^[\p{L}][\p{L}'\-. ]*$/u.test(value)) return false;
     return value.split(/\s+/).filter(Boolean).length >= 2;
@@ -766,6 +777,12 @@
       for (const candidate of candidates) {
         const value = squash(candidate).replace(/^[:\-\u2013?\s]+/, '').slice(0, 60);
         if (!value || /^(na|n\/a|nil|none|unknown|-{1,2})$/i.test(value)) continue;
+        /*
+         * A caption gives us where to look, not what a name is. "Patient
+         * Name" on LHIMS labels a dropdown, and what followed it was the
+         * dropdown's own instruction rather than anybody's name.
+         */
+        if (field[0] === 'patientName' && !looksLikeName(value)) continue;
         if (DEMOGRAPHIC_LABELS.some(([, pattern]) => pattern.test(value.replace(/[:?\s]+$/, '')))) continue;
         out[field[0]] = value;
         traceFound(field[0], 'label', `label:${label}`, value);
@@ -1154,6 +1171,13 @@
 .row { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
 .row span { color: #64748B; min-width: 74px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; }
 .row strong { font-weight: 650; word-break: break-word; }
+/* A result too extreme to calculate from, and the agreement to do it anyway. */
+.extremes { border-left: 3px solid #D97706; }
+.extreme + .extreme { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(15,23,42,.08); }
+.agree { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; cursor: pointer; }
+.agree input { margin: 2px 0 0; width: 14px; height: 14px; accent-color: var(--accent, #1B3A6B); cursor: pointer; }
+.agree span { font-size: 11.5px; line-height: 1.45; color: #16202E; }
+
 .needrow { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
 .needrow span { color: #64748B; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; flex: 1; }
 .needrow input { width: 96px; padding: 5px 7px; font: inherit; font-size: 12px; color: #16202E;
@@ -1237,6 +1261,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     adapter: null,
     /** What the last scan of the page found. */
     scan: { identifiers: [], fields: [], demographics: {}, demographicsTrace: [] },
+    // Extreme readings agreed to for THIS page, cleared with everything else.
+    confirmedExtremes: [],
     /**
      * Patient details typed in here because nothing else holds them — a
      * weight for a creatinine clearance, an age the register never recorded.
@@ -1533,6 +1559,58 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     </div>`;
   }
 
+  /*
+   * A result too extreme to calculate from, and the one decision this panel
+   * ever asks for.
+   *
+   * A urea:creatinine ratio divided by a creatinine of 8 umol/L is
+   * arithmetically fine and clinically meaningless — a diluted sample, a
+   * short draw, a decimal point in the wrong place — and the ratio built on
+   * it lands in a record looking like a finding.
+   *
+   * So the calculations that depend on it wait, and nothing else does: the
+   * measured values populate as usual on the same click. The question is
+   * asked only when a reading is actually outside the laboratory's limits,
+   * which is the only time a question is worth a person's time.
+   */
+  function extremeBlock() {
+    const held = (state.verdict?.pendingCalculations || []).filter(p => (p.extremes || []).length);
+    if (!held.length) return '';
+
+    // One entry per reading, however many calculations it holds up.
+    const byToken = new Map();
+    for (const entry of held) {
+      for (const extreme of entry.extremes || []) {
+        const token = extremeToken(extreme);
+        if (!byToken.has(token)) byToken.set(token, { extreme, waiting: [] });
+        byToken.get(token).waiting.push(entry.analyte);
+      }
+    }
+
+    const rows = [...byToken.entries()].map(([token, { extreme, waiting }]) => `
+      <div class="extreme">
+        <p class="msg warn">${escapeHtml(extreme.message)}</p>
+        <div class="row"><span>Waiting on it</span><strong>${escapeHtml(waiting.join(', '))}</strong></div>
+        <label class="agree">
+          <input type="checkbox" data-extreme="${escapeHtml(token)}"
+            ${state.confirmedExtremes.includes(token) ? 'checked' : ''} />
+          <span>I have checked this result. Calculate from it.</span>
+        </label>
+      </div>`).join('');
+
+    return `<div class="card extremes">
+      <div class="row"><span>Held</span><strong>${escapeHtml([...new Set(held.map(h => h.analyte))].join(', '))}</strong></div>
+      ${rows}
+      <small class="hint">Everything else populates without this.</small>
+    </div>`;
+  }
+
+  /** The same identity the host gives a finding, so an agreement matches it. */
+  function extremeToken(extreme) {
+    const tidy = value => String(value ?? '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
+    return `${tidy(extreme.analyte)}|${tidy(extreme.unit)}|${extreme.value}`;
+  }
+
   /* ==========================================================================
      How the panel looks
      --------------------------------------------------------------------------
@@ -1783,6 +1861,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       </div>`);
     }
 
+    parts.push(extremeBlock());
     parts.push(pendingBlock());
 
     elements.body.innerHTML = parts.join('\n');
@@ -1793,6 +1872,22 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         const value = event.target.value.trim();
         if (value) state.manualInputs[name] = value;
         else delete state.manualInputs[name];
+      });
+    }
+    /*
+     * Agreeing to an extreme reading re-asks the host at once, so the held
+     * calculations appear without a second click. The agreement is kept on
+     * this scan only: it travels with the request and is not stored.
+     */
+    for (const box of elements.body.querySelectorAll('[data-extreme]')) {
+      box.addEventListener('change', event => {
+        const token = event.target.getAttribute('data-extreme');
+        if (event.target.checked) {
+          if (!state.confirmedExtremes.includes(token)) state.confirmedExtremes.push(token);
+        } else {
+          state.confirmedExtremes = state.confirmedExtremes.filter(t => t !== token);
+        }
+        void refresh();
       });
     }
     elements.body.querySelector('.pick')?.addEventListener('change', event => {
@@ -1958,6 +2053,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       // Where each detail was found, so the host learns this form. Sent on a
       // request that was already being made; nothing waits on it.
       demographicsTrace: state.scan.demographicsTrace || [],
+      // Extreme readings this person has looked at and accepted.
+      confirmedExtremes: state.confirmedExtremes,
       manualInputs: state.manualInputs,
       detectedFields: state.scan.fields,
       url: location.href,
@@ -1996,6 +2093,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       // Where each detail was found, so the host learns this form. Sent on a
       // request that was already being made; nothing waits on it.
       demographicsTrace: state.scan.demographicsTrace || [],
+      // Extreme readings this person has looked at and accepted.
+      confirmedExtremes: state.confirmedExtremes,
       manualInputs: state.manualInputs,
       detectedFields: state.scan.fields,
       messageId: state.chosenId || undefined,
