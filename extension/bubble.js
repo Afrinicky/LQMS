@@ -598,6 +598,16 @@
    */
   const PLACEHOLDER = /^(--+\s*)?(please\s+)?(select|choose|pick|enter|search|type)\b|^(none selected|nothing selected|not selected|not set|not specified|--+)$/i;
 
+  /*
+   * A caption, not a value.
+   *
+   * "Patient No." is a column heading, and the panel showed it where the
+   * patient's name belongs. A phrase ending in a field word is naming a box,
+   * not a person. The word boundary matters: it rejects "Patient No." and
+   * leaves a surname like Rashid alone.
+   */
+  const FIELD_CAPTION = /\b(no|num|number|id|code|tags?|type|date|status|group|name)\.?$/i;
+
   /**
    * Is this text a person's name?
    *
@@ -608,7 +618,7 @@
   function looksLikeName(text) {
     const value = squash(text);
     if (!value || value.length < 3 || value.length > 70) return false;
-    if (NOT_A_NAME.test(value) || PLACEHOLDER.test(value)) return false;
+    if (NOT_A_NAME.test(value) || PLACEHOLDER.test(value) || FIELD_CAPTION.test(value)) return false;
     if (/\d/.test(value)) return false;
     if (!/^[\p{L}][\p{L}'\-. ]*$/u.test(value)) return false;
     return value.split(/\s+/).filter(Boolean).length >= 2;
@@ -907,7 +917,17 @@
      * so a heading element wins over the whole block's run-together text.
      */
     if (!out.patientName) {
-      for (const node of [...best.querySelectorAll('h1, h2, h3, h4, h5, h6, b, strong, a, span, div, p')]) {
+      /*
+       * Headings first, then everything else.
+       *
+       * querySelectorAll returns DOCUMENT order, not selector order, so a
+       * span earlier in the block beat the heading that actually carries the
+       * name. The name is a heading on every LIS seen here, so headings are
+       * searched as a group before anything else is considered.
+       */
+      const headings = [...best.querySelectorAll('h1, h2, h3, h4, h5, h6')];
+      const rest = [...best.querySelectorAll('b, strong, a, span, div, p')];
+      for (const node of [...headings, ...rest]) {
         if (elements.host && elements.host.contains(node)) continue;
         const own = squash(node.textContent);
         if (looksLikeName(own)) {

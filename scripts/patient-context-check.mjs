@@ -199,6 +199,7 @@ const harness = `
   ${liftBlock(/const DATE_SHAPE = .*;/)}
   ${liftBlock(/const NOT_A_NAME = .*;/)}
   ${liftBlock(/const PLACEHOLDER = .*;/)}
+  ${liftBlock(/const FIELD_CAPTION = .*;/)}
   ${liftBlock(/const FIELD_SHAPES = \{[\s\S]*?\n  \};/)}
   ${lift('looksLikeName')}
   ${lift('splitName')}
