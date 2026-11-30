@@ -33,6 +33,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseAge, ageAt, agesAgree } from '../shared/constants/patientAge.ts';
 import { mergePatient, splitName } from '../shared/constants/patientContext.ts';
+import { reconcileUnit, mayFill } from '../shared/constants/unitReconcile.ts';
+import { sameUnit } from '../shared/constants/units.ts';
 import { shapeOf } from '../server/services/resultFiller/pageMemory.ts';
 import { canonicalAnalyte, matchAnalyte, MATCH_FILL_THRESHOLD } from '../shared/constants/formIntelligence.ts';
 import { BUILT_IN_FORMULAS } from '../shared/constants/clinicalFormulas.ts';
@@ -259,6 +261,7 @@ const PAGE = `<!doctype html><html><body>
   <div class="col-admin-name">
     <label><b>Patient Name</b></label>
     <select><option>Select Patient Name</option><option>AKUA BOATENG MENSAH</option></select>
+    <span>Patient No.</span>
   </div>
   <div class="col-basics">
     <h4>AKUA BOATENG MENSAH</h4>
@@ -347,6 +350,7 @@ const harness = memory => `
   ${liftBlock(/const DATE_SHAPE = .*;/, 'DATE_SHAPE')}
   ${liftBlock(/const NOT_A_NAME = .*;/, 'NOT_A_NAME')}
   ${liftBlock(/const PLACEHOLDER = .*;/, 'PLACEHOLDER')}
+  ${liftBlock(/const FIELD_CAPTION = .*;/, 'FIELD_CAPTION')}
   ${liftBlock(/const FIELD_SHAPES = \{[\s\S]*?\n  \};/, 'FIELD_SHAPES')}
   let demographicsTrace = [];
   ${lift('looksLikeName')}
@@ -382,6 +386,12 @@ try {
    */
   check('a dropdown\u2019s own instruction is not taken for a name',
     read.patientName !== 'Select Patient Name', String(read.patientName));
+  /*
+   * "Patient No." is a column heading, and the panel showed it where the
+   * patient's name belongs on a page whose own heading said who she was.
+   */
+  check('a field caption is not taken for a name either',
+    read.patientName !== 'Patient No.', String(read.patientName));
   check('and split into its parts',
     read.firstName === 'AKUA' && read.middleNames === 'BOATENG' && read.lastName === 'MENSAH',
     JSON.stringify([read.firstName, read.middleNames, read.lastName]));
@@ -457,6 +467,43 @@ try {
 } finally {
   await browser.close();
 }
+
+/* ============================================================================
+   The eGFR box, and the unit its template happens to state
+   ----------------------------------------------------------------------------
+   The ratio beside it populated and the eGFR did not, on the same patient and
+   the same creatinine. The ratio's box states no unit at all; the eGFR's said
+   ml/min/1.73m^2 where the equation says mL/min/1.73m2, and a unit that
+   cannot be reconciled is a mismatch, which is refused rather than written.
+
+   They are the same unit. So is 1.73m2, 1.73 m^2, 1.73m² and 1.73sqm, and a
+   template may write any of them.
+   ========================================================================= */
+console.log('\nEvery way a template writes the eGFR unit');
+console.log('-----------------------------------------');
+for (const unit of ['mL/min/1.73m2', 'ml/min/1.73m^2', 'ml/min/1.73m2',
+  'mL/min/1.73 m^2', 'mL/min/1.73m\u00b2', 'ml/min/1.73sqm', 'ml/min per 1.73m2']) {
+  const outcome = reconcileUnit({ value: '80', readingUnit: 'mL/min/1.73m2', fieldUnit: unit, analyte: 'eGFR' });
+  check(`a box stating ${unit} is populated`, mayFill(outcome.verdict), outcome.verdict);
+}
+/*
+ * mL/min is NOT the same unit: that is a raw clearance, not one normalised
+ * to body surface area. Refusing it is correct, and quietly equating them
+ * would put one quantity in the other's box.
+ */
+check('a box stating mL/min alone is still refused, being a different quantity',
+  !mayFill(reconcileUnit({ value: '80', readingUnit: 'mL/min/1.73m2', fieldUnit: 'mL/min', analyte: 'eGFR' }).verdict));
+
+/*
+ * The trap the normaliser was written around. 10^9 flattened reads as one
+ * hundred and nine, which is a different unit and a silently wrong one.
+ */
+console.log('\nAnd the exponents that must NOT be flattened');
+console.log('--------------------------------------------');
+check('10^9/L and 10^6/uL stay different units', !sameUnit('10^9/L', '10^6/uL'));
+check('10^9/L is not one hundred and nine per litre', !sameUnit('10^9/L', '109/L'));
+check('while the ways of writing it still agree',
+  sameUnit('10^9/L', '10*9/L') && sameUnit('10^9/L', 'x10(9)/L') && sameUnit('10^9/L', '10e9/L'));
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);

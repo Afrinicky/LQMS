@@ -103,6 +103,22 @@ export function normaliseUnit(raw: unknown): string {
   text = text
     .replace(/^x/, '')
     .replace(/10\s*(?:\^|\*\*|\*|e|\()\s*(\d+)\s*\)?/g, '10^$1');
+  /*
+   * An area on a LETTER is the same unit however the square is written.
+   *
+   * eGFR is reported per 1.73 square metres, and a form writes that as
+   * 1.73m2, 1.73m^2, 1.73m² or 1.73sqm. Those produced different skeletons,
+   * so a template whose eGFR box said ml/min/1.73m^2 was judged a mismatch
+   * against the equation's mL/min/1.73m2 and the box was left empty — while
+   * the ratio beside it, whose box states no unit at all, filled.
+   *
+   * Only after a letter. 10^9/L has a DIGIT before the caret, and flattening
+   * that one would read 10^9 as one hundred and nine: a different unit, and
+   * a silently wrong one.
+   */
+  text = text.replace(/sq\s*(m|cm|mm)\b/g, '$1 2').replace(/\s+/g, '');
+  text = text.replace(/([a-z])\^(\d)/g, '$1$2');
+
   // Microlitre, spelled every way a vendor has ever spelled it.
   text = text.replace(/\bmcl\b/g, 'ul').replace(/\bµl\b/g, 'ul');
   // Per is a slash.
