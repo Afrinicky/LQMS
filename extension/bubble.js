@@ -756,7 +756,9 @@
       if (elements.host && elements.host.contains(caption)) continue;
       const own = squash(Array.from(caption.childNodes)
         .filter(node => node.nodeType === 3).map(node => node.textContent).join(' '));
-      const whole = squash(caption.textContent);
+      // blockText, not textContent: a caption that WRAPS its control —
+      // "Sex: <select>" — would otherwise carry every option it offers.
+      const whole = blockText(caption);
       const label = (own || whole).replace(/[:?\s]+$/, '');
       if (!label || label.length > 32) continue;
 
@@ -777,7 +779,16 @@
       let node = caption.nextSibling;
       while (node) {
         if (node.nodeType === 3) { if (squash(node.textContent)) candidates.push(squash(node.textContent)); }
-        else if (node.nodeType === 1) { candidates.push(squash(node.textContent)); break; }
+        else if (node.nodeType === 1) {
+          /*
+           * Read the way a person reads it. An element here may be a
+           * control, and a <select>'s textContent is every option it offers
+           * — so "Sex:" followed by an editor listing Female and Male gave
+           * the sex as "FemaleMale". blockText takes the selected one.
+           */
+          candidates.push(blockText(node));
+          break;
+        }
         node = node.nextSibling;
       }
       if (caption.htmlFor) {
@@ -810,7 +821,7 @@
      * block that also holds one of the others, so a date somewhere else on
      * the page cannot be taken for a date of birth.
      */
-    if (!out.sex || !out.age || !out.birthDate || !out.patientName) readPatientHeader(out);
+    if (!out.sex || !out.age || !out.birthDate || !out.patientName) readPatientHeader(out, identifiers);
     readSampleDetails(out);
 
     /*
@@ -856,7 +867,57 @@
    * which is what makes it the patient's own block rather than a date
    * somewhere else on the page.
    */
-  function readPatientHeader(out) {
+  /**
+   * An element's text, with the page's own structure respected.
+   *
+   * Two things textContent gets wrong here.
+   *
+   * It runs adjacent elements together, so <span>Mensah</span><span>Female
+   * </span> reads as "MensahFemale" and the word boundary that finds a sex
+   * is not there. Elements are joined with a space instead.
+   *
+   * And it returns every option of a <select>, so an inline sex editor
+   * contributes "Male Female" to a block whatever the patient is. A control's
+   * options are the choices on offer, not this patient's details, so only
+   * the selected one is taken.
+   */
+  function blockText(element) {
+    const parts = [];
+    const walk = node => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === 3) {
+          const text = squash(child.textContent);
+          if (text) parts.push(text);
+          continue;
+        }
+        if (child.nodeType !== 1) continue;
+        if (elements.host && child === elements.host) continue;
+        const tag = child.tagName.toLowerCase();
+        if (tag === 'script' || tag === 'style' || tag === 'datalist') continue;
+        if (tag === 'select') {
+          const chosen = child.selectedOptions?.[0] ?? child.options?.[child.selectedIndex];
+          const text = squash(chosen?.textContent);
+          if (text && !PLACEHOLDER.test(text)) parts.push(text);
+          continue;
+        }
+        walk(child);
+      }
+    };
+    walk(element);
+    return squash(parts.join(' '));
+  }
+
+  /** Does this block carry the identifier the page is about? */
+  function holdsIdentifier(text, identifiers) {
+    const haystack = String(text ?? '').toUpperCase().replace(/[^A-Z0-9]+/g, '');
+    for (const identifier of identifiers ?? []) {
+      const needle = String(identifier?.value ?? '').toUpperCase().replace(/[^A-Z0-9]+/g, '');
+      if (needle.length >= 4 && haystack.includes(needle)) return true;
+    }
+    return false;
+  }
+
+  function readPatientHeader(out, identifiers) {
     /*
      * The block holding the MOST of the three, and the tightest such block.
      *
@@ -867,16 +928,37 @@
     let best = null;
     let bestText = '';
     let bestScore = 0;
+    let bestAnchored = false;
     for (const block of document.querySelectorAll('div, td, section, header, li, article')) {
       if (elements.host && elements.host.contains(block)) continue;
-      const text = squash(block.textContent);
+      const text = blockText(block);
       if (!text || text.length > 400) continue;
       const score = (SEX_SHAPE.test(text) ? 1 : 0) + (AGE_SHAPE.test(text) ? 1 : 0) + (DATE_SHAPE.test(text) ? 1 : 0);
       if (score < 2) continue;
-      if (score > bestScore || (score === bestScore && text.length < bestText.length)) {
+
+      /*
+       * A block carrying this page's patient number is this patient's block,
+       * and that outranks any shape score.
+       *
+       * A result page holds more than one person's details: a picker, a
+       * previous-visits list, a referral. One of those held a name, a sex, an
+       * age and a date in a TIGHTER block than the patient's own, won on the
+       * shortest-block rule, and the panel reported a thirty-four-year-old
+       * woman for an eighteen-month-old boy. Sex and age drive the eGFR and
+       * every paediatric reference interval, so the wrong block is not a
+       * cosmetic fault.
+       */
+      const anchored = holdsIdentifier(text, identifiers);
+      const better = anchored !== bestAnchored
+        ? anchored
+        : score !== bestScore
+          ? score > bestScore
+          : text.length < bestText.length;
+      if (!best || better) {
         best = block;
         bestText = text;
         bestScore = score;
+        bestAnchored = anchored;
       }
     }
     if (!best) return;

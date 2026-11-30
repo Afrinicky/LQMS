@@ -1209,47 +1209,61 @@ export function resultFillerRoutes() {
     }
 
     if (!canonical || !alias) return res.status(400).json({ error: 'Give both the parameter and the other name for it.' });
-    if (analyteKey(canonical) === analyteKey(alias)) {
-      /*
-       * Somebody mapping RET# to RET# is not making a mistake — they are
-       * checking that the analyser's code reaches the right parameter, and the
-       * honest answer is that it already does. "The same name written twice"
-       * is true and tells them nothing, so it says what they wanted to know.
-       */
-      return res.status(400).json({
-        error: `“${alias}” is already the parameter’s own name, so it is understood with nothing added here. `
-          + 'A name is only needed when the analyser calls it something different.',
-      });
-    }
-    // Already spoken for — either by the dictionary, or by a name this
-    // laboratory taught earlier. SQLite's UNIQUE would not catch the second:
-    // a null adapter is not equal to another null adapter, so every
-    // everywhere-alias would be allowed through.
+
+    /*
+     * An administrator may add any name they want to a parameter.
+     *
+     * This screen used to refuse three different ways, and two of them were
+     * the system being clever at the laboratory's expense. Adding eGFR to
+     * EGFR was refused as "the parameter's own name"; adding a name the
+     * dictionary already knew returned success and added no chip. Both read
+     * as "it would not save", on a screen whose entire purpose is to let
+     * somebody teach the system a name. A name that is already understood
+     * costs nothing to store, and storing it is what makes the screen tell
+     * the truth about what is understood.
+     *
+     * One refusal is kept, because it is not about tidiness: a name that
+     * already means a DIFFERENT parameter would file a result under the
+     * wrong one. That is still refused — and no longer a dead end, because
+     * `reassign` moves it deliberately and records both halves.
+     */
     const known = canonicalAnalyte(alias) ?? aliasIndex(db, null).get(analyteKey(alias)) ?? null;
-    if (known) {
-      /*
-       * Already understood as the SAME parameter is not a failure.
-       *
-       * Somebody whose analyser sends a name nothing recognises reaches for
-       * this screen and types the parameter they can see on the form, which
-       * is a name the dictionary already knows. Refusing that reads as "it
-       * would not save" and leaves them no better off. The honest answer is
-       * that there is nothing to add, and that what needs teaching is the
-       * word the ANALYSER used, not the word the form uses.
-       */
-      if (analyteKey(known) === analyteKey(canonical)) {
-        return res.status(200).json({
-          alreadyUnderstood: true,
-          canonical: known,
-          note: `“${alias}” is already understood as ${known}, so nothing needed adding. `
-            + 'If a result is still not reaching its box, add the name the ANALYSER sends '
-            + 'rather than the one printed on the form; the live transmission shows what it sent.',
-        });
-      }
+    const meansSomethingElse = Boolean(known) && analyteKey(known!) !== analyteKey(canonical);
+
+    if (meansSomethingElse && !req.body?.reassign) {
       return res.status(409).json({
-        error: `“${alias}” already means ${known}. Two parameters cannot share a name.`,
+        error: `“${alias}” already means ${known}. One name cannot mean two parameters.`,
+        clashesWith: known,
+        // The screen offers this as a second click rather than leaving the
+        // administrator with a refusal and nowhere to go.
+        mayReassign: true,
       });
     }
+
+    /*
+     * Reassigning: the name stops meaning what it meant, then means this.
+     * Done in one transaction so it is never understood as neither.
+     */
+    if (meansSomethingElse) {
+      db.prepare(`INSERT INTO rf_aliases (canonical, alias, adapter_id, note, created_by, withdrawn)
+          VALUES (?, ?, NULL, ?, ?, 1)`)
+        .run(known, alias, `Withdrawn from ${known} on reassignment to ${canonical}.`, req.user!.id);
+      audit(req, { action: 'withdraw', entity: 'rf_aliases', entityId: 0, newValue: { alias, was: known, now: canonical } });
+    }
+
+    // The same pair twice is not a change. Said plainly rather than as an error.
+    const existing = db.prepare(`SELECT id FROM rf_aliases
+        WHERE adapter_id IS NULL AND COALESCE(withdrawn, 0) = 0
+          AND UPPER(TRIM(alias)) = ? AND UPPER(TRIM(canonical)) = ?`)
+      .get(alias.trim().toUpperCase(), canonical.trim().toUpperCase()) as { id: number } | undefined;
+    if (existing) {
+      return res.status(200).json({
+        id: existing.id,
+        alreadyPresent: true,
+        note: `“${alias}” is already listed under ${canonical}.`,
+      });
+    }
+
     try {
       const inserted = db.prepare(`INSERT INTO rf_aliases (canonical, alias, adapter_id, note, created_by)
           VALUES (?, ?, ?, ?, ?)`)

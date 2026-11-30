@@ -852,11 +852,32 @@ function ParameterNames({ canConfigure, busy, setBusy, onError, onNotice }: {
      * be allowed to say so.
      */
     const refused: Array<{ alias: string; why: string }> = [];
+    /*
+     * A name that already means another parameter is the one refusal that
+     * stands, because the alternative is filing a result under the wrong
+     * parameter. It is no longer a dead end: the administrator is asked
+     * whether to move it, and moving it withdraws the old meaning and adds
+     * the new one in one act.
+     */
     for (const alias of values) {
       try {
         await api('/result-filler/aliases', { method: 'POST', body: JSON.stringify({ canonical, alias }) });
         added.push(alias);
-      } catch (e) { refused.push({ alias, why: errorText(e) }); }
+      } catch (e) {
+        const clash = (e as { data?: { clashesWith?: string; mayReassign?: boolean } })?.data;
+        if (clash?.mayReassign && window.confirm(
+          `“${alias}” currently means ${clash.clashesWith}.\n\n`
+          + `Move it to ${canonical}? It will stop meaning ${clash.clashesWith}, and both halves are recorded.`)) {
+          try {
+            await api('/result-filler/aliases', {
+              method: 'POST', body: JSON.stringify({ canonical, alias, reassign: true }),
+            });
+            added.push(alias);
+            continue;
+          } catch (again) { refused.push({ alias, why: errorText(again) }); continue; }
+        }
+        refused.push({ alias, why: errorText(e) });
+      }
     }
     await load();
     setBusy(null);
