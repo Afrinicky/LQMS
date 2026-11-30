@@ -513,6 +513,58 @@ check('and fills once the laboratory has taught it that name',
 
 const refusedAlias = await j('/result-filler/aliases', { method: 'POST', token: ADMIN, body: { canonical: 'UREA', alias: LOCAL_NAME } });
 check('one name cannot be taught to mean two parameters', refusedAlias.status === 409, `${refusedAlias.status}`);
+/*
+ * And that refusal is not a dead end. It names what the word already means
+ * and says the administrator may move it, which is what the screen offers as
+ * a second click rather than leaving them stuck.
+ */
+check('the refusal says what it clashes with',
+  refusedAlias.json?.clashesWith === 'GLUCOSE', JSON.stringify(refusedAlias.json));
+check('and offers to move it', refusedAlias.json?.mayReassign === true, JSON.stringify(refusedAlias.json));
+
+/* ================================================================ any name */
+/*
+ * An administrator may add any name they want to a parameter.
+ *
+ * Two refusals used to stand in the way and neither protected anything.
+ * Adding eGFR to EGFR was refused as "the parameter's own name", and adding
+ * a name the dictionary already knew returned success and added no row — so
+ * the screen showed no chip and it read as "it would not save", on a screen
+ * whose whole purpose is teaching the system a name.
+ */
+/*
+ * 201 on a clean host, 200 "already listed" on one this check has run
+ * against before. Either way the administrator was not refused, which is
+ * the whole of what this is about.
+ */
+const accepted = answer => answer.status === 201 || (answer.status === 200 && answer.json?.alreadyPresent);
+const ownName = await j('/result-filler/aliases', { method: 'POST', token: ADMIN, body: { canonical: 'EGFR', alias: 'eGFR' } });
+check('a parameter may be given its own name as a name', accepted(ownName),
+  `${ownName.status} ${JSON.stringify(ownName.json)}`);
+const sameAgain = await j('/result-filler/aliases', { method: 'POST', token: ADMIN, body: { canonical: 'EGFR', alias: 'eGFR' } });
+check('and the same pair twice is said plainly, not refused',
+  sameAgain.status === 200 && sameAgain.json?.alreadyPresent === true, JSON.stringify(sameAgain.json));
+const knownName = await j('/result-filler/aliases', { method: 'POST', token: ADMIN, body: { canonical: 'EGFR', alias: 'GFR' } });
+check('a name the dictionary already knows for it is stored, so the screen shows it',
+  accepted(knownName), `${knownName.status} ${JSON.stringify(knownName.json)}`);
+
+/*
+ * The one refusal that stands can be overridden deliberately. The name stops
+ * meaning what it meant and starts meaning this, with both halves recorded.
+ */
+const moved = await j('/result-filler/aliases', {
+  method: 'POST', token: ADMIN, body: { canonical: 'UREA', alias: LOCAL_NAME, reassign: true },
+});
+check('a clashing name can be moved on purpose', accepted(moved),
+  `${moved.status} ${JSON.stringify(moved.json)}`);
+const afterMove = await j('/result-filler/aliases', { token: ADMIN });
+check('and the old meaning is withdrawn rather than left beside the new one',
+  (afterMove.json?.withdrawn ?? []).some(r => String(r.alias).trim().toUpperCase() === LOCAL_NAME.toUpperCase()),
+  JSON.stringify((afterMove.json?.withdrawn ?? []).slice(-3)));
+// Put it back, so the checks below still describe GLUCOSE.
+await j('/result-filler/aliases', {
+  method: 'POST', token: ADMIN, body: { canonical: 'GLUCOSE', alias: LOCAL_NAME, reassign: true },
+});
 
 /*
  * Teaching the same name for the same parameter a second time is not a

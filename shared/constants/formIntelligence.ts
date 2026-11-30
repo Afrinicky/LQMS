@@ -212,6 +212,16 @@ export const ANALYTE_DICTIONARY: AnalyteEntry[] = [
   { canonical: 'CK', discipline: 'chemistry', aliases: ['CPK', 'CREATINE KINASE'] },
   { canonical: 'CK-MB', discipline: 'chemistry', aliases: ['CKMB', 'CK MB', 'CREATINE KINASE MB'] },
   { canonical: 'EGFR', discipline: 'chemistry', aliases: [
+    /*
+     * Its own name is listed as well, which is unusual and deliberate.
+     *
+     * Matching has always been case-insensitive, so eGFR reached EGFR
+     * whether or not it was written here. The screen that lists the names a
+     * parameter answers to did not show it, though, so it read as a name the
+     * system did not know — and adding it was refused as "the parameter's
+     * own name". Listing it says what is true.
+     */
+    'EGFR',
     'E GFR', 'E G F R', 'ESTIMATED GFR', 'GFR',
     'ESTIMATED GLOMERULAR FILTRATION RATE', 'GLOMERULAR FILTRATION RATE',
     'GFR ESTIMATED', 'EGFR CKD EPI', 'GFR CKD EPI',
