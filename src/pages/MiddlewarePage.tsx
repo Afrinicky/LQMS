@@ -12,6 +12,7 @@ import MiddlewareSetup from '../components/middleware/Setup';
 import MiddlewareDiagnostics from '../components/middleware/Diagnostics';
 import MiddlewareConnections from '../components/middleware/Connections';
 import MiddlewareDestinations from '../components/middleware/Destinations';
+import MiddlewareConnectedHosts from '../components/middleware/ConnectedHosts';
 import MiddlewareRouting from '../components/middleware/Routing';
 import MiddlewareParameterMappings from '../components/middleware/ParameterMappings';
 import MiddlewareMonitor from '../components/middleware/Monitor';
@@ -38,11 +39,11 @@ import type { Destination, MiddlewareLink, Overview, Reference, Route } from '..
  * offering buttons that would be refused.
  *
  * The sections run in the order the work is actually done: see the state, find
- * a device, configure it, diagnose it, then the connections, the destinations,
- * the routing, then the evidence — live traffic, the message explorer, the
- * queues and the assistant — and finally what a received result is FOR: the
- * extension that fills it into a result-entry form, the report it prints as,
- * and the audit trail behind both.
+ * a device, configure it, diagnose it, then the connections — to the analysers
+ * and to the unit's other hosts — the destinations and the routing, then the
+ * evidence: live traffic, the message explorer, the queues and the assistant.
+ * Finally, what a received result is FOR: the extension that fills it into a
+ * result-entry form, the report it prints as, and the audit trail behind both.
  */
 
 const TABS = [
@@ -51,6 +52,7 @@ const TABS = [
   'Connection Setup',
   'Diagnostics',
   'Active Connections',
+  'Connected Hosts',
   'Destinations',
   'Routing & Mappings',
   'Parameter Mappings',
@@ -157,6 +159,7 @@ export default function MiddlewarePage() {
       {tab === 'Connection Setup' && <MiddlewareSetup {...shared} onOpen={setTab} />}
       {tab === 'Diagnostics' && <MiddlewareDiagnostics {...shared} />}
       {tab === 'Active Connections' && <MiddlewareConnections {...shared} onOpen={setTab} />}
+      {tab === 'Connected Hosts' && <MiddlewareConnectedHosts canConfigure={shared.canConfigure} />}
       {tab === 'Destinations' && <MiddlewareDestinations {...shared} />}
       {tab === 'Routing & Mappings' && <MiddlewareRouting {...shared} />}
       {tab === 'Parameter Mappings' && <MiddlewareParameterMappings {...shared} />}

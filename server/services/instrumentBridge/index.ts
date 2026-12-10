@@ -61,6 +61,7 @@ import {
   LHIMS_MAX_ATTEMPTS, LHIMS_TAP_FILENAME, LHIMS_TAP_MAX_CATCHUP_BYTES, LHIMS_TAP_POLL_MS, LHIMS_TAP_START_AT_END,
   lhimsAccepted, lhimsMeasureId, lhimsResultUrl, lhimsSafeUrl,
 } from '../../../shared/constants/lhims.js';
+import { queueForMother } from '../meshForwarder.js';
 import { alreadyRecorded, parkControlRun, recordTransmission } from './intake.js';
 import { diagnoseWatchPath } from './watchPath.js';
 import { convertValue } from '../../../shared/constants/units.js';
@@ -1789,6 +1790,13 @@ class Link {
           values, kind, fingerprint,
           forwardStatus: linkForwards(this.row.role, this.row.forward_enabled) ? 'pending' : 'not_required',
         });
+        /*
+         * A child sends a copy to the mother. Marked here rather than sent
+         * here: the transmission is safely stored first, and the forwarder
+         * carries it when it can, so a mother who is switched off delays
+         * results rather than losing them.
+         */
+        queueForMother(this.getDb, messageId);
       } catch (error) {
         // Losing the database is not a reason to drop the connection; the next
         // message may well land.
