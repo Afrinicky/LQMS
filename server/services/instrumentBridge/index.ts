@@ -1760,7 +1760,7 @@ class Link {
        * transmission is broken.
        */
       const fingerprint = this.fingerprint(message, text);
-      if (this.rereading && fingerprint && alreadyRecorded(db, this.id, fingerprint)) {
+      if (this.rereading && fingerprint && alreadyRecorded(db, this.id, fingerprint, peer)) {
         this.emit('info', `Already recorded — ${message.sampleId ?? 'this transmission'} was read before, so it has not been stored again.`);
         continue;
       }

@@ -1406,7 +1406,15 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
   let elements = {};
 
   function mount() {
-    if (document.getElementById(HOST_ID)) return;
+    const standing = document.getElementById(HOST_ID);
+    // Already ours and still on the page: nothing to do.
+    if (standing && elements.host === standing) return;
+    /*
+     * An element with our id that this script does not hold a reference to
+     * is the wreckage of a mount that did not finish. Clearing it is what
+     * lets the watchdog rebuild rather than find the id taken and give up.
+     */
+    if (standing) standing.remove();
     const host = document.createElement('div');
     host.id = HOST_ID;
     /*
@@ -2538,10 +2546,26 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     // it, and nothing would say why it vanished.
     setInterval(() => {
       if (stopped) return;
-      if (elements.host && !document.contains(elements.host)) {
-        (document.body || document.documentElement).appendChild(elements.host);
-        restorePosition();
-      }
+      try {
+        // Carried away by a page that redrew its body: put it back.
+        if (elements.host && !document.contains(elements.host)) {
+          (document.body || document.documentElement).appendChild(elements.host);
+          restorePosition();
+          return;
+        }
+        /*
+         * Never mounted, or mounted and then removed outright.
+         *
+         * Re-attaching only covers a host this script still holds a
+         * reference to. A page that replaced the body before the bubble was
+         * built, or a first attempt that threw, leaves nothing to re-attach
+         * — and that is the state the bench saw as the bubble vanishing.
+         */
+        if (!elements.host || !document.getElementById(HOST_ID)) {
+          mount();
+          render();
+        }
+      } catch { /* the next tick tries again */ }
     }, 2_000);
   }
 
@@ -2620,11 +2644,38 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     });
   } catch { /* an injected script with no messaging still works on its own */ }
 
+  /*
+   * Starting up, in the order that keeps the bubble on the page.
+   *
+   * This used to be: ask the host what this page is, THEN mount, THEN install
+   * the watchers. Every one of those waited on the one before, and the first
+   * of them waits on the network — so on a bench that could not reach the
+   * host, nothing mounted and no watcher was ever installed. No bubble, and
+   * nothing left running that would ever put one there. It looked like the
+   * filler had been turned off, and it stayed that way until the tab was
+   * reloaded, which is the ten minutes the bench reported.
+   *
+   * So the order is reversed. The bubble goes on the page first and says it
+   * is checking; the watchers are installed next, so the page is held
+   * whatever happens after; and only then is the host asked. A host that
+   * never answers now costs a bubble that says so, which is the whole
+   * difference between a fault somebody can see and one they cannot.
+   */
   void (async () => {
-    await evaluate();
-    // Injected because somebody pressed "Show the filler on this page": open it,
-    // rather than leaving them to find the bubble they just asked for.
+    try { mount(); } catch { /* the watchers below will try again */ }
+    try { watchNavigation(); } catch { /* a page that refuses them still fills */ }
+
+    try {
+      await evaluate();
+    } catch (error) {
+      // An unreachable host, a page that throws while being read: neither may
+      // take the bubble down with it.
+      state.error = error?.message || String(error);
+      try { standBy(); } catch { /* nothing more to say */ }
+    }
+
+    // Injected because somebody pressed "Show the filler on this page": open
+    // it, rather than leaving them to find the bubble they just asked for.
     if (forced && elements.panel && !state.open) toggle(true);
-    watchNavigation();
   })();
 })();

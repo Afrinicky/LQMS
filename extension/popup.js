@@ -8,11 +8,34 @@
  */
 const $ = id => document.getElementById(id);
 
-const ask = (type, payload) => new Promise(resolve => {
-  chrome.runtime.sendMessage({ type, payload }, response => {
-    if (chrome.runtime.lastError) { resolve({ ok: false, error: chrome.runtime.lastError.message }); return; }
-    resolve(response || { ok: false, error: 'No answer from the extension.' });
-  });
+/*
+ * Ask the worker something, and always come back.
+ *
+ * The worker talks to the host, and a host that is unreachable through a
+ * firewall does not refuse a connection — it swallows it. Without a deadline
+ * here the answer never arrived and the popup sat blank: no steps, no
+ * button, nothing to press. A panel that says it cannot reach the host is
+ * worth everything over one that says nothing at all.
+ */
+const ASK_TIMEOUT_MS = 10_000;
+
+const ask = (type, payload, timeout = ASK_TIMEOUT_MS) => new Promise(resolve => {
+  let settled = false;
+  const finish = answer => { if (!settled) { settled = true; resolve(answer); } };
+  const timer = setTimeout(() => finish({
+    ok: false,
+    error: 'The extension did not answer in time. The SECHLIMS host may be unreachable from this computer.',
+  }), timeout);
+  try {
+    chrome.runtime.sendMessage({ type, payload }, response => {
+      clearTimeout(timer);
+      if (chrome.runtime.lastError) { finish({ ok: false, error: chrome.runtime.lastError.message }); return; }
+      finish(response || { ok: false, error: 'No answer from the extension.' });
+    });
+  } catch (error) {
+    clearTimeout(timer);
+    finish({ ok: false, error: error?.message || String(error) });
+  }
 });
 
 function say(message, kind = 'error') {
@@ -69,10 +92,20 @@ async function paint() {
 let fixAction = null;
 
 async function paintPage() {
-  const tab = await activeTab();
-  const response = await ask('diagnose', { url: tab?.url || '', tabId: tab?.id ?? null });
   const list = $('steps');
   const fix = $('fix');
+  // Something is on the screen from the first moment, so a slow answer reads
+  // as waiting rather than as a panel that does nothing.
+  list.innerHTML = '<li><span class="mark">…</span><span><strong>Checking this page</strong></span></li>';
+
+  let tab = null;
+  let response;
+  try {
+    tab = await activeTab();
+    response = await ask('diagnose', { url: tab?.url || '', tabId: tab?.id ?? null });
+  } catch (error) {
+    response = { ok: false, error: error?.message || String(error) };
+  }
 
   if (!response.ok) {
     list.innerHTML = `<li class="bad"><span class="mark">!</span><span><strong>Could not check this page</strong><small>${escapeHtml(response.error)}</small></span></li>`;
@@ -80,7 +113,15 @@ async function paintPage() {
     return;
   }
 
-  const steps = response.data.steps || [];
+  const steps = response.data?.steps || [];
+  if (!steps.length) {
+    list.innerHTML = '<li class="bad"><span class="mark">!</span><span><strong>Nothing could be checked</strong>'
+      + '<small>The extension answered with no findings. Open Settings and confirm the SECHLIMS address.</small></span></li>';
+    fix.textContent = 'Open settings';
+    fixAction = 'settings';
+    fix.classList.remove('hidden');
+    return;
+  }
   list.innerHTML = steps.map(step => `
     <li class="${step.ok ? 'good' : 'bad'}">
       <span class="mark">${step.ok ? '✓' : '!'}</span>

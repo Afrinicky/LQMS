@@ -234,14 +234,34 @@ function Mode() {
           cannot change until it restarts. Saying so is the difference between
           a site that works and a site whose analysers quietly reach nothing. */}
       <div className="cx-rows" style={{ marginTop: 10 }}>
+        {/*
+          * The address a bench types, not the one the host binds to.
+          *
+          * In LAN mode the host binds 0.0.0.0, which means "every interface
+          * on this machine" and is not somewhere another computer can
+          * connect. Printed beside "reachable from the laboratory network"
+          * it read as the address to use, and nothing could open it.
+          */}
+        {installation.network.reachableFromNetwork && installation.network.addresses.length > 0 && (
+          <Row label={installation.network.addresses.length > 1 ? 'Benches open' : 'Benches open'}>
+            {installation.network.addresses.map(address => (
+              <div key={address}>
+                <code>http://{address}:{installation.network.port}</code>
+              </div>
+            ))}
+          </Row>
+        )}
         <Row label="Answering on">
           <code>{installation.network.boundTo}:{installation.network.port}</code>
           {' '}
           {installation.network.reachableFromNetwork
-            ? '— reachable from the laboratory network'
+            ? '— every interface on this computer'
             : '— this computer only'}
         </Row>
       </div>
+      {installation.network.note && (
+        <Notice kind="info">{installation.network.note}</Notice>
+      )}
       {installation.network.restartNeeded && (
         <Notice kind="warn">
           Close and reopen TransLis for this to take effect. Until then it is still answering on{' '}

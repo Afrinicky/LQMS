@@ -86,12 +86,39 @@ export function recordTransmission(db: DB, intake: TransmissionIntake): number {
   return Number(inserted.lastInsertRowid);
 }
 
-/** Has this link already recorded this exact transmission? */
-export function alreadyRecorded(db: DB, linkId: number, fingerprint: string): boolean {
+/**
+ * Has this link already recorded this exact transmission FROM THIS SOURCE?
+ *
+ * The source matters, and leaving it out cost a laboratory its lipids.
+ *
+ * A chemistry analyser writes a file per sweep and each file repeats what it
+ * already sent plus whatever has finished since: a renal file at 11:24, then
+ * at 11:26 the same renal results with the lipids added. Both are new files
+ * and both are new deliveries. Matched on content alone, the second looked
+ * like the first seen again — close enough for the hash where the earliest
+ * result timestamp and sample are what differ least — and was refused. The
+ * form asked for cholesterol, the stored transmission had none, and the
+ * panel reported that nothing in the transmission matched the form.
+ *
+ * A repeat test is the same story. A sample run a second time is a second
+ * delivery, not an echo of the first, and the laboratory needs both on the
+ * record with the newer one in front.
+ *
+ * So a message is a re-read only when the SAME source offers it again: the
+ * same file swept twice, or a log rewound and read from the start. Anything
+ * arriving from somewhere new is a delivery, whatever it happens to contain.
+ */
+export function alreadyRecorded(db: DB, linkId: number, fingerprint: string, peer?: string | null): boolean {
   if (!fingerprint) return false;
   try {
-    return Boolean(db.prepare('SELECT id FROM instrument_messages WHERE link_id = ? AND message_hash = ?')
-      .get(linkId, fingerprint));
+    const source = String(peer ?? '').trim();
+    if (!source) {
+      return Boolean(db.prepare('SELECT id FROM instrument_messages WHERE link_id = ? AND message_hash = ?')
+        .get(linkId, fingerprint));
+    }
+    return Boolean(db.prepare(`SELECT id FROM instrument_messages
+        WHERE link_id = ? AND message_hash = ? AND COALESCE(peer, '') = ?`)
+      .get(linkId, fingerprint, source));
   } catch {
     // Without the column, record it: a duplicate is visible, a lost result is not.
     return false;

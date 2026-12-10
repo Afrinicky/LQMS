@@ -24,6 +24,10 @@ export type Installation = {
     boundTo: string;
     port: number;
     reachableFromNetwork: boolean;
+    /** Where a bench should point its browser. Empty in direct mode. */
+    addresses: string[];
+    /** What to try when a bench still cannot reach this host. */
+    note: string | null;
     /** The mode has been changed and the host has not been restarted yet. */
     restartNeeded: boolean;
   };

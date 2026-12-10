@@ -59,11 +59,44 @@ const save = (values) => STORE.set(values);
  * third answer is the important one: a blip on the hospital network must not
  * empty the credential every open tab is working from.
  */
+/*
+ * How long to wait for the host before giving up on it.
+ *
+ * A fetch with no deadline is the fault behind a bubble that never appears
+ * and a popup that stays blank. A Windows firewall DROPS an inbound packet
+ * rather than refusing it, so a bench that cannot reach the host gets no
+ * answer and no error either: the connection simply hangs, and everything
+ * waiting on it hangs with it — for minutes, or until the tab is closed.
+ *
+ * On a laboratory network the host answers in milliseconds. Eight seconds is
+ * far beyond any honest delay and far short of a person's patience.
+ */
+const HOST_TIMEOUT_MS = 8_000;
+
+/** fetch, but it always finishes. */
+async function fetchWithTimeout(url, options = {}, timeout = HOST_TIMEOUT_MS) {
+  // AbortSignal.timeout is not on every build this runs in, so the controller
+  // is driven by hand and the timer is always cleared.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw Object.assign(new Error(`No answer from ${new URL(url).origin} within ${Math.round(timeout / 1000)} seconds.`),
+        { code: 'timeout', cause: error });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function sessionAlive(token) {
   const { host } = await settings();
   if (!host || !token) return false;
   try {
-    const response = await fetch(`${host}/api/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
+    const response = await fetchWithTimeout(`${host}/api/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
     if (response.status === 401) return false;
     return response.ok ? true : null;
   } catch {
@@ -90,9 +123,18 @@ async function call(path, { method = 'GET', body, auth = true, retried = false }
 
   let response;
   try {
-    response = await fetch(`${host}/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    response = await fetchWithTimeout(`${host}/api${path}`,
+      { method, headers, body: body ? JSON.stringify(body) : undefined });
   } catch (error) {
-    throw Object.assign(new Error(`SECHLIMS could not be reached at ${host}.`), { code: 'unreachable', cause: error });
+    // A timeout and a refusal are different things to the person reading
+    // this: one is a firewall or a wrong address, the other is a host that
+    // is not running.
+    throw Object.assign(
+      new Error(error?.code === 'timeout'
+        ? `${host} did not answer. Check the address, and that the host computer's firewall allows it.`
+        : `SECHLIMS could not be reached at ${host}.`),
+      { code: error?.code === 'timeout' ? 'timeout' : 'unreachable', cause: error },
+    );
   }
 
   // A token issued because this browser had none is kept, so the register
@@ -396,7 +438,7 @@ const handlers = {
   async signIn({ username, password }) {
     const { host } = await settings();
     if (!host) throw Object.assign(new Error('Set the SECHLIMS address first.'), { code: 'no_host' });
-    const response = await fetch(`${host}/api/auth/login`, {
+    const response = await fetchWithTimeout(`${host}/api/auth/login`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
     }).catch(() => null);

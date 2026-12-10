@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { serverProductName } from '../productName.js';
 
 export type WatchPathReason =
   | 'ok'
@@ -106,7 +107,7 @@ export function credentialAdvice(share: string): string {
   const computer = /^[\\/]{2}([^\\/]+)/.exec(share)?.[1] ?? 'that computer';
   return `With password protection on, ${computer} wants a username and password that exists ON ${computer} `
     + 'before it allows any share access, so "Everyone: Read" is never reached. Either give this computer '
-    + `those credentials once — on THIS computer, signed in as the account SECHLIMS runs as, run `
+    + `those credentials once — on THIS computer, signed in as the account ${serverProductName()} runs as, run `
     + `net use ${share} /user:${computer}\\<account> <password> /persistent:yes — or, if the laboratory `
     + `accepts it, switch password-protected sharing off on ${computer} under Network and Sharing Center, `
     + 'Advanced sharing settings, All networks. The first keeps the folder private to one account; '
@@ -141,7 +142,7 @@ export function diagnoseWatchPath(given?: string | null): WatchPathVerdict {
         note: `${target} exists but this host is not allowed to read it.`,
         fix: 'On the computer that holds the folder, give this computer read access to the share — '
           + 'both on the share itself and in the folder\'s Security tab, which are two separate lists. '
-          + 'If SECHLIMS runs as a Windows service, it is the service\'s account that needs the access, not yours.',
+          + `If ${serverProductName()} runs as a Windows service, it is the service's account that needs the access, not yours.`,
       };
     }
 
@@ -166,7 +167,7 @@ export function diagnoseWatchPath(given?: string | null): WatchPathVerdict {
       if (os.platform() !== 'win32') {
         return {
           ok: false, reason: 'share_missing',
-          note: `${target} is a Windows network path, and SECHLIMS is not running on Windows here.`,
+          note: `${target} is a Windows network path, and ${serverProductName()} is not running on Windows here.`,
           fix: 'Mount the share on this computer and point the link at the mount point instead — for example '
             + `mount it at /mnt/analyser and enter /mnt/analyser. The share itself is fine; this computer `
             + 'just cannot address it the Windows way.',
@@ -231,10 +232,10 @@ export function diagnoseWatchPath(given?: string | null): WatchPathVerdict {
       return {
         ok: false, reason: 'local_path',
         note: letter && !driveExists
-          ? `There is no ${letter} drive on the computer SECHLIMS is running on.`
-          : `${target} is a path on the computer SECHLIMS is running on, and there is no such folder here.`,
+          ? `There is no ${letter} drive on the computer ${serverProductName()} is running on.`
+          : `${target} is a path on the computer ${serverProductName()} is running on, and there is no such folder here.`,
         fix: 'If the analyser\'s software is on a different computer, this is that computer\'s own disk and '
-          + 'SECHLIMS cannot read it — a drive letter always means the machine doing the reading. '
+          + `${serverProductName()} cannot read it — a drive letter always means the machine doing the reading. `
           + `Share the folder on the analyser's computer, then enter it here as a network path: ${suggestion} `
           + '— the computer\'s name, then the share name.',
         suggestion,
@@ -373,7 +374,7 @@ async function probeAsync(target: string): Promise<WatchPathVerdict> {
         note: `${target} exists and refused this computer.`,
         fix: share ? credentialAdvice(share)
           : 'Give this computer read access to the folder — on the share and in its Security tab, which are '
-            + 'two separate lists. If SECHLIMS runs as a Windows service it is the service\'s account that '
+            + `two separate lists. If ${serverProductName()} runs as a Windows service it is the service's account that `
             + 'needs it, not yours.',
       };
     }
@@ -391,7 +392,7 @@ async function probeAsync(target: string): Promise<WatchPathVerdict> {
       if (os.platform() !== 'win32') {
         return {
           ok: false, reason: 'share_missing',
-          note: `${target} is a Windows network path, and SECHLIMS is not running on Windows here.`,
+          note: `${target} is a Windows network path, and ${serverProductName()} is not running on Windows here.`,
           fix: 'Mount the share on this computer and point the link at the mount point instead — for example '
             + 'mount it at /mnt/analyser and enter /mnt/analyser. The share itself is fine; this computer '
             + 'just cannot address it the Windows way.',

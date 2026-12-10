@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -58,6 +58,127 @@ bootLog('renderer dir', rendererDir, 'index.html exists?', fs.existsSync(indexHt
 bootLog('SECH_LIMS_DATA_DIR', process.env.SECH_LIMS_DATA_DIR);
 
 let mainWindow: BrowserWindow | null = null;
+
+/* ============================================================================
+   Running on after the window is closed
+   ----------------------------------------------------------------------------
+   SECH_LIMS is not only a screen. It is the host the analysers transmit to,
+   the bridge that reads their folders and ports, the middleware that routes
+   what arrives, and the service the benches' extensions ask for results. All
+   of that stops the moment the process does.
+
+   So closing the window hides it, the tray keeps the host running, and the
+   computer starting up starts it — the same arrangement TransLis has, for
+   the same reason: an analyser does not wait for somebody to be looking at a
+   screen.
+
+   Quitting is still available, from the tray, and it says what it costs.
+   ========================================================================= */
+let tray: Tray | null = null;
+let quitting = false;
+
+/** Opening at login is a desktop idea. A Linux host is started by its service. */
+function autoStartSupported(): boolean {
+  return process.platform === 'win32' || process.platform === 'darwin';
+}
+
+export function autoStartEnabled(): boolean {
+  if (!autoStartSupported()) return false;
+  try { return app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin; }
+  catch { return false; }
+}
+
+export function setAutoStart(enabled: boolean): boolean {
+  if (!autoStartSupported()) return false;
+  try {
+    // Opens to the tray rather than putting a window in front of somebody who
+    // switched the computer on to do something else.
+    app.setLoginItemSettings({ openAtLogin: enabled, args: ['--hidden'] });
+    return autoStartEnabled();
+  } catch { return false; }
+}
+
+/** Turned on once, on the first run, so a later decision to turn it off sticks. */
+function registerAutoStartOnce(): void {
+  if (!autoStartSupported()) return;
+  try {
+    const decided = path.join(app.getPath('userData'), 'startup.json');
+    if (fs.existsSync(decided)) return;
+    setAutoStart(true);
+    fs.writeFileSync(decided, JSON.stringify({ autoStartDecided: true }, null, 2));
+  } catch { /* a convenience; never a reason not to start */ }
+}
+
+/** Was this launch the computer starting up, rather than somebody opening it? */
+function startedHidden(): boolean {
+  return process.argv.includes('--hidden');
+}
+
+function showMainWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    return;
+  }
+  void bootSequence();
+}
+
+function trayIcon() {
+  const candidates = [
+    path.join(__dirname, 'tray.png'),
+    path.resolve(__dirname, '../../build-resources/tray.png'),
+    path.resolve(__dirname, '../../../build-resources/tray.png'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const image = nativeImage.createFromPath(candidate);
+      if (!image.isEmpty()) return image;
+    } catch { /* try the next */ }
+  }
+  // A tray entry with no icon still carries its menu, and a missing icon must
+  // not stop the application starting.
+  return nativeImage.createEmpty();
+}
+
+function createTray(): void {
+  if (tray) return;
+  try {
+    tray = new Tray(trayIcon());
+  } catch { return; /* a desktop with no tray still runs the host */ }
+  tray.setToolTip('SECH_LIMS — the host is running');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open SECH_LIMS', click: showMainWindow },
+    { type: 'separator' },
+    {
+      label: 'Start when this computer starts',
+      type: 'checkbox',
+      checked: autoStartEnabled(),
+      click: item => { item.checked = setAutoStart(item.checked); },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit — stops the host',
+      click: () => {
+        const answer = dialog.showMessageBoxSync({
+          type: 'warning',
+          buttons: ['Keep running', 'Quit'],
+          defaultId: 0,
+          cancelId: 0,
+          title: 'Quit SECH_LIMS?',
+          message: 'Quitting stops the host.',
+          detail: 'The analysers transmit to this computer and the benches read results from it. '
+            + 'Anything sent while it is closed will not be collected. Closing the window instead '
+            + 'leaves it running in the background.',
+        });
+        if (answer === 1) { quitting = true; app.quit(); }
+      },
+    },
+  ]));
+  tray.on('click', showMainWindow);
+  tray.on('double-click', showMainWindow);
+}
 
 /* ------------------------------------------------------------------ *
  * Themed boot screens (dark premium theme, matching the app shell).
@@ -168,7 +289,21 @@ async function createWindow() {
   mainWindow = win;
 
   win.on('closed', () => { if (mainWindow === win) mainWindow = null; });
-  win.once('ready-to-show', () => win.show());
+  /*
+   * Closing leaves the host running, exactly as minimising would. The only
+   * way out is the tray's own Quit, which says what it stops.
+   */
+  win.on('close', event => {
+    if (quitting) return;
+    event.preventDefault();
+    win.hide();
+  });
+  /*
+   * Opened at login, it goes straight to the tray: somebody switching the
+   * computer on to do something else should not be handed a window. Started
+   * by a person, it shows itself.
+   */
+  win.once('ready-to-show', () => { if (!startedHidden()) win.show(); });
 
   win.webContents.on('did-fail-load', (_e, code, desc, url) => {
     bootLog('did-fail-load', { code, desc, url });
@@ -367,6 +502,7 @@ ipcMain.on('sech-lims:stop-office-watch', (_event, watchId: string) => {
 });
 
 app.on('before-quit', () => {
+  quitting = true;
   for (const entry of officeWatchers.values()) {
     if (entry.timer) clearTimeout(entry.timer);
     if (entry.pollTimer) clearInterval(entry.pollTimer);
@@ -445,6 +581,10 @@ async function bootSequence() {
 
 app.whenReady().then(async () => {
   try {
+    // The tray first, so the host is reachable from it even if the window
+    // itself fails to come up.
+    createTray();
+    registerAutoStartOnce();
     await bootSequence();
   } catch (err) {
     bootLog('unexpected startup error', String(err));
@@ -456,7 +596,17 @@ app.whenReady().then(async () => {
   }
 });
 
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+/*
+ * The window closing is not the host closing.
+ *
+ * It used to be: the last window going left the process to quit, and with it
+ * went every analyser connection, the middleware and the service the benches'
+ * extensions read from. The tray keeps it alive instead, and quitting is a
+ * decision somebody makes from there.
+ */
+app.on('window-all-closed', () => {
+  if (quitting && process.platform !== 'darwin') app.quit();
+});
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) {
     bootLog('activate: re-creating window');

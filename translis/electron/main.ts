@@ -308,10 +308,49 @@ function trayIcon() {
   return nativeImage.createEmpty();
 }
 
+/**
+ * The live transmission window, opened from the tray.
+ *
+ * A window of its own rather than the application: the person at the
+ * analyser's keyboard wants to know whether it is transmitting, and making
+ * them open TransLis and sign in to watch a log that is already scrolling
+ * past inside the machine in front of them is a toll on the one question the
+ * tray exists to answer.
+ *
+ * It reads two endpoints that answer only to this computer and change
+ * nothing. One window at a time: asking again raises the one already open.
+ */
+let liveWindow: BrowserWindow | null = null;
+
+function openLiveTransmission(): void {
+  if (liveWindow && !liveWindow.isDestroyed()) {
+    if (liveWindow.isMinimized()) liveWindow.restore();
+    liveWindow.show();
+    liveWindow.focus();
+    return;
+  }
+
+  liveWindow = new BrowserWindow({
+    width: 760,
+    height: 520,
+    minWidth: 480,
+    minHeight: 320,
+    title: 'TransLis — live transmission',
+    backgroundColor: '#0F1724',
+    frame: false,
+    titleBarStyle: process.platform === 'darwin' ? 'hidden' : 'default',
+    webPreferences: { contextIsolation: true, nodeIntegration: false },
+  });
+
+  liveWindow.on('closed', () => { liveWindow = null; });
+  void liveWindow.loadFile(path.join(here, 'live.html'), { query: { base: baseUrl } });
+}
+
 function createTray() {
   tray = new Tray(trayIcon());
   tray.setToolTip('TransLis — receiving from the analysers');
   tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open live transmission', click: openLiveTransmission },
     { label: 'Open TransLis', click: show },
     { type: 'separator' },
     { label: `Host: ${baseUrl}`, enabled: false },
@@ -339,7 +378,16 @@ function createTray() {
       },
     },
   ]));
-  tray.on('click', show);
+  /*
+   * A press of the icon opens the live transmission, not the application.
+   *
+   * That is what the icon is for: the analyser's PC runs this in the
+   * background all day and the only question anybody asks of it from the
+   * tray is whether results are coming in. The application is a right-click
+   * away, with everything else.
+   */
+  tray.on('click', openLiveTransmission);
+  tray.on('double-click', openLiveTransmission);
 }
 
 // One instance. A second launch raises the window the first one owns rather

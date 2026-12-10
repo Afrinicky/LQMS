@@ -9,7 +9,9 @@
  */
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
+import type { RequestHandler } from 'express';
 import { getDb } from '../../server/db/database.js';
+import { getBridge } from '../../server/services/instrumentBridge/index.js';
 import { requireAuth } from '../../server/middleware/auth.js';
 import { requirePermission } from '../../server/middleware/permissions.js';
 import { audit } from '../../server/services/auditService.js';
@@ -17,7 +19,7 @@ import { isAdministrator } from '../../server/middleware/administrator.js';
 import { ADMIN_PROFILE, MODE_BLURB, MODE_LABEL, PRODUCT, PRODUCT_LONG, STAFF_PROFILE } from './brand.js';
 import { createFirstAdministrator, seedTransLis, setupComplete } from './seed.js';
 import { getSettings, purgeDue, purgeExpired, saveSettings } from './settings.js';
-import { listenHost, listenPort } from './network.js';
+import { listenHost, listenPort, reachabilityNote, reachableAddresses } from './network.js';
 
 /** Only an administrator configures this installation. */
 const admin = requirePermission('settings', 'edit');
@@ -86,6 +88,68 @@ export function translisRoutes() {
    * workspace draws itself differently in each mode and a member of staff has
    * to be able to see which one they are working in.
    */
+  /* ========================================================================
+     The live transmissions, for the window the tray opens
+     ------------------------------------------------------------------------
+     Read-only, and answered only to this computer.
+
+     The tray icon sits on the analyser's own PC and the person at that
+     keyboard wants one thing from it: is the analyser transmitting. Making
+     them sign in to see a log that is already scrolling past on the machine
+     in front of them is a toll on the one question the tray exists to
+     answer.
+
+     So this pair needs no session — and in exchange it answers nothing that
+     did not come from this machine. A request from anywhere else is refused
+     whatever it carries, so the bargain cannot be taken off-site. Nothing
+     here changes a link: no start, no stop, no fetch, no setting.
+     ======================================================================= */
+
+  /** Refuse anything that did not come from this computer. */
+  const loopbackOnly: RequestHandler = (req, res, next) => {
+    const from = String(req.socket.remoteAddress ?? '');
+    // ::ffff:127.0.0.1 is how a dual-stack socket reports a v4 loopback.
+    const local = from === '127.0.0.1' || from === '::1' || from === '::ffff:127.0.0.1';
+    if (!local) {
+      return res.status(403).json({
+        error: 'The live transmissions are shown only on the computer this host runs on.',
+      });
+    }
+    return next();
+  };
+
+  router.get('/live/links', loopbackOnly, (_req, res) => {
+    const db = getDb();
+    const rows = db.prepare(`SELECT id, name, state, state_detail, last_message_at, messages_received
+        FROM instrument_links ORDER BY name`).all() as any[];
+    res.json({
+      product: PRODUCT,
+      links: rows.map(row => ({
+        id: Number(row.id),
+        name: String(row.name ?? ''),
+        state: String(row.state ?? ''),
+        stateDetail: row.state_detail ?? null,
+        lastMessageAt: row.last_message_at ?? null,
+        messages: Number(row.messages_received ?? 0),
+      })),
+    });
+  });
+
+  router.get('/live/links/:id/events', loopbackOnly, (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Which link?' });
+    const after = Number(req.query.after ?? 0);
+    const bridge = getBridge(getDb);
+    const feed = bridge.events(id, Number.isFinite(after) ? after : 0);
+    res.json({
+      running: bridge.isRunning(id),
+      cursor: feed?.cursor ?? 0,
+      events: (feed?.events ?? []).map((event: any) => ({
+        id: event.id, level: event.level, text: event.text, at: event.at ?? null,
+      })),
+    });
+  });
+
   router.get('/settings', requireAuth, (_req, res) => {
     const db = getDb();
     const settings = getSettings(db);
@@ -102,6 +166,13 @@ export function translisRoutes() {
         boundTo,
         port: listenPort(),
         reachableFromNetwork: boundTo !== '127.0.0.1',
+        /*
+         * Where a bench should actually point its browser. `boundTo` is
+         * 0.0.0.0 in LAN mode, which is "every interface on this machine"
+         * and is not an address anything can connect TO.
+         */
+        addresses: boundTo === '127.0.0.1' ? [] : reachableAddresses(),
+        note: reachabilityNote(boundTo, listenPort()),
         /** True when the mode has been changed and the host has not restarted. */
         restartNeeded: (settings.mode === 'lan') !== (boundTo !== '127.0.0.1'),
       },

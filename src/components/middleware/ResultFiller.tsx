@@ -173,6 +173,14 @@ function Install({ overview, adapters, devices, onError, onNotice, setBusy, busy
 }) {
   const [host, setHost] = useState(() => window.location.origin);
 
+  /** The filename the server asked for, out of its Content-Disposition. */
+  function fileNameFrom(response: Response): string | null {
+    const header = response.headers.get('content-disposition') ?? '';
+    const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(header);
+    const name = match?.[1]?.trim();
+    return name ? decodeURIComponent(name) : null;
+  }
+
   async function download() {
     setBusy('package'); onError(null);
     try {
@@ -185,7 +193,15 @@ function Install({ overview, adapters, devices, onError, onNotice, setBusy, busy
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = 'sechlims-result-filler.zip';
+      /*
+       * The name the HOST gave it.
+       *
+       * This was hard-coded to sechlims-result-filler.zip, which overrode the
+       * Content-Disposition the server had already set correctly — so a
+       * TransLis installation served a package branded TransLis throughout
+       * and the browser saved it under the other product's name.
+       */
+      anchor.download = fileNameFrom(response) ?? `${PRODUCT.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-result-filler.zip`;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
