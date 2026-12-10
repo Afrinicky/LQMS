@@ -17,7 +17,7 @@ import { isAdministrator } from '../../server/middleware/administrator.js';
 import { ADMIN_PROFILE, MODE_BLURB, MODE_LABEL, PRODUCT, PRODUCT_LONG, STAFF_PROFILE } from './brand.js';
 import { createFirstAdministrator, seedTransLis, setupComplete } from './seed.js';
 import { getSettings, purgeDue, purgeExpired, saveSettings } from './settings.js';
-import { listenHost, listenPort } from './network.js';
+import { listenHost, listenPort, reachabilityNote, reachableAddresses } from './network.js';
 
 /** Only an administrator configures this installation. */
 const admin = requirePermission('settings', 'edit');
@@ -102,6 +102,13 @@ export function translisRoutes() {
         boundTo,
         port: listenPort(),
         reachableFromNetwork: boundTo !== '127.0.0.1',
+        /*
+         * Where a bench should actually point its browser. `boundTo` is
+         * 0.0.0.0 in LAN mode, which is "every interface on this machine"
+         * and is not an address anything can connect TO.
+         */
+        addresses: boundTo === '127.0.0.1' ? [] : reachableAddresses(),
+        note: reachabilityNote(boundTo, listenPort()),
         /** True when the mode has been changed and the host has not restarted. */
         restartNeeded: (settings.mode === 'lan') !== (boundTo !== '127.0.0.1'),
       },

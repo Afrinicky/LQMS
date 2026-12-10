@@ -379,6 +379,39 @@ console.log('-----------------------------------------------');
     JSON.stringify((builder.files ?? []).filter(p => typeof p === 'string' && p.startsWith('!'))));
 }
 
+/* ===========================================================================
+   The address a bench is told to type
+   ---------------------------------------------------------------------------
+   In LAN mode the host binds 0.0.0.0, which means "every interface on this
+   machine". It is not an address anything can connect TO, and the settings
+   screen printed it beside "reachable from the laboratory network" — so the
+   laboratory typed 0.0.0.0:4330 into a browser and nothing opened.
+   ========================================================================= */
+console.log('\nThe settings screen names a reachable address');
+console.log('---------------------------------------------');
+{
+  const { reachableAddresses, reachabilityNote } = await import('../translis/server/network.ts');
+  const found = reachableAddresses();
+
+  check('the addresses offered are real interfaces, not the bind address',
+    !found.includes('0.0.0.0') && !found.includes('127.0.0.1'), JSON.stringify(found));
+  check('and none is a link-local address nothing routes to',
+    !found.some(a => a.startsWith('169.254.')), JSON.stringify(found));
+
+  const screen = read('translis/src/pages/Settings.tsx');
+  check('the screen offers them', /network\.addresses/.test(screen),
+    'Settings.tsx still shows only what the host binds to');
+  check('and no longer calls the bind address reachable from the network',
+    !/boundTo\}:\{installation\.network\.port\}<\/code>\s*\{' '\}\s*\{installation\.network\.reachableFromNetwork\s*\?\s*'— reachable from the laboratory network'/.test(screen));
+
+  // Bound to the network and still unreachable is almost always the
+  // computer's own firewall, and nothing on this side can see that.
+  check('a host answering only to itself says how to change that',
+    /transmission mode/i.test(String(reachabilityNote('127.0.0.1', 4330))));
+  check('and one on the network says what to try when a bench cannot reach it',
+    /firewall/i.test(String(reachabilityNote('0.0.0.0', 4330))));
+}
+
 /* ------------------------------------------------------------------ summary */
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail === 0) {

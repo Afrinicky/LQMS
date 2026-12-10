@@ -21,7 +21,7 @@
     "dist:translis": "npm run build:translis && npm run pack:translis",
     "pack:translis": "npm run rebuild:native && electron-builder --config electron-builder.translis.json --win",
     "check:translis": "node scripts/translis-check.mjs",
-    "check:translis-parity": "node scripts/translis-parity-check.mjs",
+    "check:translis-parity": "npx tsx scripts/translis-parity-check.mjs",
     "preview": "vite preview",
     "smoke": "node scripts/smoke-check.mjs",
     "rbac:check": "node scripts/rbac-check.mjs",
