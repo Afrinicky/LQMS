@@ -6,6 +6,10 @@ import { Facts, Note, Panel, Field, Pick, ago } from './shared';
 /**
  * Connected Hosts.
  *
+ * OPTIONAL, and off until somebody turns it on. Every installation of either
+ * product stands on its own and stays that way unless an administrator here
+ * decides otherwise. What follows is for the laboratory that wants it.
+ *
  * A unit with two analysers runs two machines, because each piece of analyser
  * software insists on the computer it was installed on. A bench at either
  * machine can populate only from the analyser in front of it, and a patient
@@ -40,7 +44,7 @@ type State = {
 };
 
 const ROLES = [
-  { key: 'standalone', label: 'On its own' },
+  { key: 'standalone', label: 'On its own — the default, and no part in any arrangement' },
   { key: 'mother', label: 'The mother — other hosts send their transmissions here' },
   { key: 'child', label: 'A child — this host sends its transmissions to the mother' },
 ];
@@ -115,14 +119,24 @@ export default function ConnectedHosts({ canConfigure }: { canConfigure: boolean
   return <>
     <Panel
       title="This host"
-      subtitle="Whether this machine stands on its own, holds the unit's transmissions, or sends them to one that does."
+      subtitle="Optional. Every installation stands on its own until somebody here decides otherwise."
     >
+      <Note>
+        Joining hosts together is a choice, not a requirement. Every installation arrives standing on its own
+        and stays that way: it collects from its own analysers and serves its own benches, and nothing leaves it. A laboratory running one machine, or running several that have no reason to share,
+        need do nothing on this screen. The arrangement below is for a unit whose analysers sit on different
+        machines and whose benches should not have to fill a patient twice. It can be undone by setting this host
+        back to standing on its own, and no transmission is lost by doing so.
+      </Note>
       <div className="mw-grid">
         <Pick label="Part in the unit" value={form.role} onValue={v => setForm(f => ({ ...f, role: v }))}
           options={ROLES} disabled={!canConfigure} wide />
-        <Field label="What this host is called" value={form.hostName}
-          onValue={v => setForm(f => ({ ...f, hostName: v }))} disabled={!canConfigure}
-          placeholder="Chemistry bench" hint="Shown on the other hosts, so a transmission says which machine it came from." />
+        {/* It is a name for the other hosts. A host on its own has none. */}
+        {form.role !== 'standalone' && (
+          <Field label="What this host is called" value={form.hostName}
+            onValue={v => setForm(f => ({ ...f, hostName: v }))} disabled={!canConfigure}
+            placeholder="Chemistry bench" hint="Shown on the other hosts, so a transmission says which machine it came from." />
+        )}
         {isChild && (
           <Field label="The mother's address" value={form.motherUrl}
             onValue={v => setForm(f => ({ ...f, motherUrl: v }))} disabled={!canConfigure}
@@ -156,10 +170,12 @@ export default function ConnectedHosts({ canConfigure }: { canConfigure: boolean
       )}
       {error && <Note tone="warn">{error}</Note>}
       {notice && <Note tone="ok">{notice}</Note>}
-      <Note>
-        Transmissions cross the network and nothing else. Forms, aliases, calculated parameters and reporting
-        precision stay on the host they were set on.
-      </Note>
+      {form.role !== 'standalone' && (
+        <Note>
+          Transmissions cross the network and nothing else. Forms, aliases, calculated parameters and reporting
+          precision stay on the host they were set on.
+        </Note>
+      )}
     </Panel>
 
     {settled && state.role === 'child' && (
@@ -205,9 +221,10 @@ export default function ConnectedHosts({ canConfigure }: { canConfigure: boolean
     )}
 
     {settled && state.role === 'standalone' && (
-      <Note>
-        This host neither sends nor receives. Its benches populate from the analysers connected to it, which is
-        the arrangement a single-machine laboratory wants.
+      <Note tone="ok">
+        This host stands on its own. It neither sends nor receives, nothing is asked of any other machine, and its
+        benches populate from the analysers connected to it — which is how every installation arrives, and a
+        perfectly good way to leave it.
       </Note>
     )}
 

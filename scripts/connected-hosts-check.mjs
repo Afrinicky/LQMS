@@ -47,7 +47,12 @@ try {
   const tab = page.locator('button', { hasText: 'Connected Hosts' }).first();
   check('the section is offered', await tab.count() > 0);
   await tab.click();
-  await page.waitForSelector('.mw-panel', { timeout: 15_000 });
+  /*
+   * The picker, not merely a panel: while the host's settings are still being
+   * read the section renders a panel saying so, and a check that reads the
+   * page at that moment is reading the waiting message.
+   */
+  await page.waitForSelector('.mw-panel select', { timeout: 15_000 });
 
     /*
    * Lower-cased, because labels are set in capitals by the stylesheet and
@@ -57,7 +62,14 @@ try {
   const body = async () => (await page.locator('.module-page').innerText()).toLowerCase();
   const first = await body();
   check('it opens on this host', first.includes('this host'), first.slice(0, 160));
-  check('and says what crosses the network', first.includes('transmissions cross the network'));
+  check('it says plainly that this is a choice',
+    first.includes('optional') && first.includes('not a requirement'), first.slice(0, 300));
+  check('and that a host arrives standing on its own',
+    first.includes('standing on its own'), first.slice(0, 300));
+  check('a standalone host is told it is fine as it is',
+    first.includes('this host stands on its own'), first.slice(-300));
+  check('and is asked to decide nothing else',
+    !first.includes('what this host is called'), first.slice(0, 400));
   check('nothing reads NaN or undefined', !/nan|undefined/.test(first),
     first.match(/.{0,40}(nan|undefined).{0,40}/)?.[0]);
   await page.screenshot({ path: `${OUT}/01-standalone.png`, fullPage: true });
@@ -74,6 +86,7 @@ try {
   await page.selectOption('.mw-panel select', 'child');
   await page.waitForTimeout(250);
   const asChild = await body();
+  check('what crosses the network is said where it applies', asChild.includes('transmissions cross the network'));
   check('a child is asked for the address and the word',
     asChild.includes("the mother's address") && asChild.includes('shared word'), asChild.slice(0, 200));
   check('and is shown the example address', await page.locator('input[placeholder="http://10.10.0.9:4330"]').count() === 1);

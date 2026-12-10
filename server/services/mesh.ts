@@ -11,9 +11,22 @@
  * ran on the other has to be filled twice, from two screens.
  *
  * ----------------------------------------------------------------------------
- * The arrangement
+ * The arrangement, which is OPTIONAL
  * ----------------------------------------------------------------------------
- * One host is named the MOTHER. The others are her CHILDREN.
+ * Nothing here happens unless a laboratory asks for it. Every SECHLIMS and
+ * every TransLis is installed STANDALONE and stays standalone: it collects
+ * from its own analysers, serves its own benches, and neither offers nor asks
+ * anything of another machine. A single-machine laboratory, or several
+ * machines with no reason to share, need never touch any of this, and the
+ * code below costs them nothing — the forwarder sweeps nothing and the filler
+ * asks nobody.
+ *
+ * An administrator who wants it says so, and can say otherwise again: setting
+ * a host back to standalone stops it sending and stops it asking, and loses
+ * nothing, because a child's transmissions were always stored on the child.
+ *
+ * When it IS asked for: one host is named the MOTHER. The others are her
+ * CHILDREN.
  *
  *   A child keeps every transmission it receives, exactly as it does now, and
  *   ALSO sends a copy to the mother. It keeps its own copy because a network

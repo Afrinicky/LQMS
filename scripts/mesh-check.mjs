@@ -9,8 +9,13 @@
  * chemistry ran on one and whose haematology ran on the other has to be
  * filled twice, from two screens.
  *
- * One host is now named the mother. A child keeps every transmission it
- * receives and also sends a copy to her; when a bench asks its own host for a
+ * None of it is compulsory. Every installation of either product stands on
+ * its own and stays that way until an administrator says otherwise, and can
+ * be set back again. A laboratory that wants nothing to do with this does
+ * nothing, and nothing changes for it.
+ *
+ * Where it IS wanted, one host is named the mother. A child keeps every
+ * transmission it receives and also sends a copy to her; when a bench asks its own host for a
  * sample that host does not hold, the host asks the mother. The extension
  * keeps talking to the host it was installed from, and nothing in the browser
  * is reconfigured.
@@ -32,6 +37,10 @@
  *   8. A mother who accepts the connection and then says nothing does not
  *      hang the bench: the lookup gives up in seconds and the page fills from
  *      what this host holds.
+ *   9. A host nobody has arranged anything for is standalone, offers nothing
+ *      and asks nobody — even with a mother sitting there answering.
+ *  10. A host taken back out of the arrangement stops sending and stops
+ *      asking, and keeps everything it had.
  *
  *   npx tsx scripts/mesh-check.mjs
  */
@@ -135,7 +144,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
    The child, here
    ========================================================================= */
 const { getDb } = await import('../server/db/database.ts');
-const { saveMeshSettings, forgetMeshSettings, secretMatches } = await import('../server/services/mesh.ts');
+const { saveMeshSettings, forgetMeshSettings, meshSettings, secretMatches } = await import('../server/services/mesh.ts');
 const { queueForMother, flushToMother, pullFromMother } = await import('../server/services/meshForwarder.ts');
 const { recordTransmission } = await import('../server/services/instrumentBridge/intake.ts');
 
@@ -312,6 +321,60 @@ try {
   const took = Date.now() - started;
   check('the bench is not left waiting', took < 6_000, `${took} ms`);
   check('and the page fills from what this host holds', hung.stored === 0);
+
+  /* ==========================================================================
+     9. A host nobody arranged anything for.
+     ====================================================================== */
+  console.log('\nA host nobody has arranged anything for');
+  silent.close();
+  silent = null;
+  mother = await startMother();
+
+  // As it arrives: no role, no address, no word.
+  forgetMeshSettings();
+  db.prepare("DELETE FROM settings WHERE key = 'mesh.settings'").run();
+  forgetMeshSettings();
+  check('it is standalone', meshSettings(getDb).role === 'standalone', meshSettings(getDb).role);
+
+  const aloneId = ingest('ZZMESH0004', READINGS, 'fp-alone');
+  const alone = db.prepare('SELECT mesh_status s FROM instrument_messages WHERE id = ?').get(aloneId);
+  check('a transmission is not marked to be sent anywhere', alone.s === 'not_required', alone.s);
+  check('nothing is waiting to go', (await flushToMother(getDb)).pending === 0);
+
+  const askedNobody = await pullFromMother(getDb, ['ZZMESH0002'], { lookbackHours: 72, kind: 'any', normaliser: 'alnum' });
+  check('and nobody is asked, though a mother is sitting there answering',
+    askedNobody.asked === false && askedNobody.stored === 0, JSON.stringify(askedNobody));
+  {
+    const held = motherHolds();
+    check('the mother never heard from it',
+      held.prepare("SELECT COUNT(*) n FROM instrument_messages WHERE sample_id = 'ZZMESH0004'").get().n === 0);
+    held.close();
+  }
+
+  /* ==========================================================================
+     10. A host taken back out of it.
+     ====================================================================== */
+  console.log('\nA host taken back out of the arrangement');
+  asChild(`http://127.0.0.1:${PORT}`);
+  const leavingId = ingest('ZZMESH0005', READINGS, 'fp-leaving');
+  const beforeLeaving = db.prepare('SELECT COUNT(*) n FROM instrument_messages').get().n;
+
+  forgetMeshSettings();
+  saveMeshSettings(getDb, { role: 'standalone' });
+  check('it is standalone again', meshSettings(getDb).role === 'standalone');
+  check('it keeps every transmission it had',
+    db.prepare('SELECT COUNT(*) n FROM instrument_messages').get().n === beforeLeaving);
+  check('including the one it had not yet sent',
+    db.prepare('SELECT COUNT(*) n FROM instrument_messages WHERE id = ?').get(leavingId).n === 1);
+  check('nothing more is sent', (await flushToMother(getDb)).pending === 1);
+  {
+    const held = motherHolds();
+    check('so the mother never receives it',
+      held.prepare("SELECT COUNT(*) n FROM instrument_messages WHERE sample_id = 'ZZMESH0005'").get().n === 0);
+    held.close();
+  }
+  const afterLeaving = await pullFromMother(getDb, ['ZZMESH0002'], { lookbackHours: 72, kind: 'any', normaliser: 'alnum' });
+  check('and nothing more is asked of her', afterLeaving.asked === false);
 
   console.log(`\n  ${pass} passed, ${fail} failed\n`);
 } finally {
