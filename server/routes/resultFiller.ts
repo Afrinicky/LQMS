@@ -67,7 +67,7 @@ import {
   analyteKey, canonicalAnalyte,
 } from '../../shared/constants/formIntelligence.js';
 import { requireDevice } from '../services/resultFiller/devices.js';
-import { packageExtension } from '../services/resultFiller/packaging.js';
+import { packageExtension, packagedExtensionVersion } from '../services/resultFiller/packaging.js';
 import { serverProductName } from '../services/productName.js';
 
 const F = 'analyser_middleware.result_filler';
@@ -442,6 +442,14 @@ export function resultFillerRoutes() {
       // How the panel should look, as an administrator set it. Sent with the
       // forms because it arrives on the same call and changes as rarely.
       display: currentFillerDisplay(getDb),
+      /*
+       * The version of the extension this host holds.
+       *
+       * A side-loaded extension does not update itself, so the browser has
+       * no way of knowing it is behind unless it is told. Sent on a call the
+       * extension already makes.
+       */
+      extensionVersion: packagedExtensionVersion(),
       /*
        * How to read a page, sent rather than built into the extension.
        *

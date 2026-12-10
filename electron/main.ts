@@ -117,6 +117,7 @@ function startedHidden(): boolean {
 function showMainWindow(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.setSkipTaskbar(false);
     mainWindow.show();
     mainWindow.focus();
     return;
@@ -277,6 +278,17 @@ async function createWindow() {
     backgroundColor: '#080D1A',
     title: 'SECH_LIMS by Nickland',
     show: false,
+    /*
+     * Started by the computer rather than by a person: stay out of the
+     * taskbar as well as off the screen.
+     *
+     * A window that is never shown is not in the taskbar on Windows, but the
+     * flag is set explicitly rather than relied upon — this runs on the
+     * analyser's PC all day, and a button for a window nobody opened is a
+     * button somebody closes, which is how a laboratory loses its host.
+     * Cleared the moment the window is genuinely shown.
+     */
+    skipTaskbar: startedHidden(),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,
@@ -303,7 +315,11 @@ async function createWindow() {
    * computer on to do something else should not be handed a window. Started
    * by a person, it shows itself.
    */
-  win.once('ready-to-show', () => { if (!startedHidden()) win.show(); });
+  win.once('ready-to-show', () => {
+    if (startedHidden()) return;
+    win.setSkipTaskbar(false);
+    win.show();
+  });
 
   win.webContents.on('did-fail-load', (_e, code, desc, url) => {
     bootLog('did-fail-load', { code, desc, url });

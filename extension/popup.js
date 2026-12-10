@@ -90,6 +90,7 @@ async function paint() {
  * shows where the chain breaks, with the one button that would mend it.
  */
 let fixAction = null;
+let updateUrl = null;
 
 async function paintPage() {
   const list = $('steps');
@@ -112,6 +113,34 @@ async function paintPage() {
     fix.classList.add('hidden');
     return;
   }
+
+  /*
+   * An update, before anything else on the panel.
+   *
+   * Chrome updates an extension from its store or enterprise policy, and
+   * never one a laboratory side-loaded. So the browser is told here, where
+   * somebody looking for an answer will see it, with the package one click
+   * away.
+   */
+  try {
+    const update = await ask('updateAvailable', {}, 4_000);
+    if (update.ok && update.data?.newer) {
+      const banner = document.createElement('li');
+      banner.className = 'bad';
+      banner.innerHTML = '<span class="mark">!</span><span><strong>A newer Result Filler is ready</strong>'
+        + `<small>This browser has ${escapeHtml(update.data.installed)}; the host has `
+        + `${escapeHtml(update.data.available)}. Download it, then drag it onto the extensions page.</small></span>`;
+      list.innerHTML = '';
+      list.appendChild(banner);
+      if (update.data.download) {
+        fix.textContent = 'Download the new version';
+        fixAction = 'update';
+        updateUrl = update.data.download;
+        fix.classList.remove('hidden');
+        return;
+      }
+    }
+  } catch { /* an update notice is never a reason to hide the diagnosis */ }
 
   const steps = response.data?.steps || [];
   if (!steps.length) {
@@ -178,6 +207,10 @@ $('options').addEventListener('click', () => chrome.runtime.openOptionsPage());
 
 $('fix').addEventListener('click', async () => {
   say('');
+  if (fixAction === 'update') {
+    if (updateUrl) await chrome.tabs.create({ url: updateUrl });
+    return;
+  }
   if (fixAction === 'allow') { await allowThisSite(); return; }
   if (fixAction === 'inject') {
     const tab = await activeTab();

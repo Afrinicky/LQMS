@@ -20,7 +20,7 @@ const CONTENT_SCRIPT_ID = 'sechlims-result-filler-bubble';
 /** How long the form register is trusted before it is asked for again. */
 const CONTEXT_TTL_MS = 5 * 60 * 1000;
 
-let contextCache = { at: 0, adapters: [], detection: null };
+let contextCache = { at: 0, adapters: [], detection: null, display: null, hostVersion: null };
 /**
  * The one request in flight, shared.
  *
@@ -188,6 +188,26 @@ function urlMatches(pattern, mode, url) {
   try { return new RegExp(raw, 'i').test(target); } catch { return false; }
 }
 
+/**
+ * Is `available` a later version than `installed`?
+ *
+ * Number by number, so 1.10.0 is after 1.9.0 — which a string comparison
+ * gets backwards, and getting it backwards would nag every browser that is
+ * already up to date.
+ */
+function isNewerVersion(available, installed) {
+  if (!available || !installed) return false;
+  const parts = value => String(value).split('.').map(part => Number.parseInt(part, 10) || 0);
+  const left = parts(available);
+  const right = parts(installed);
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const a = left[i] ?? 0;
+    const b = right[i] ?? 0;
+    if (a !== b) return a > b;
+  }
+  return false;
+}
+
 async function adapters({ force = false } = {}) {
   if (!force && contextCache.adapters.length && Date.now() - contextCache.at < CONTEXT_TTL_MS) {
     return contextCache.adapters;
@@ -205,6 +225,16 @@ async function adapters({ force = false } = {}) {
       // How the panel should look, as an administrator set it. Carried with
       // the forms because it arrives on the same call and changes as rarely.
       display: context.display || null,
+      /*
+       * The version of the extension the HOST holds.
+       *
+       * Chrome updates an extension it installed from its store or by
+       * enterprise policy. One a laboratory side-loaded, it never touches —
+       * so a host that has been updated goes on being read by whatever
+       * version each browser happens to have, and nobody is told. The host
+       * now says which version it has; the comparison is below.
+       */
+      hostVersion: context.extensionVersion || null,
     };
     return contextCache.adapters;
   })();
@@ -420,7 +450,7 @@ const handlers = {
   async setHost({ host }) {
     const cleaned = String(host || '').trim().replace(/\/+$/, '');
     await save({ host: cleaned });
-    contextCache = { at: 0, adapters: [], detection: null };
+    contextCache = { at: 0, adapters: [], detection: null, display: null, hostVersion: null };
     return { host: cleaned };
   },
 
@@ -445,7 +475,7 @@ const handlers = {
     const payload = response ? await response.json().catch(() => null) : null;
     if (!response || !response.ok) throw new Error(payload?.error || 'That username and password were not accepted.');
     await save({ sessionToken: payload.token, user: payload.user });
-    contextCache = { at: 0, adapters: [], detection: null };
+    contextCache = { at: 0, adapters: [], detection: null, display: null, hostVersion: null };
     // What the bubble can do has changed, so make sure it is registered — and
     // tell the tabs that are already open, so the six patients the bench opened
     // before signing in start working without being reloaded.
@@ -458,7 +488,7 @@ const handlers = {
 
   async signOut() {
     await save({ sessionToken: '', user: null });
-    contextCache = { at: 0, adapters: [], detection: null };
+    contextCache = { at: 0, adapters: [], detection: null, display: null, hostVersion: null };
     await announceSession();
     return { ok: true };
   },
@@ -479,6 +509,25 @@ const handlers = {
       signedIn: true,
       user: user ? { fullName: user.fullName || user.username || '' } : null,
       bubbleEnabled,
+    };
+  },
+
+  /**
+   * Is this browser running an older filler than the host it talks to?
+   *
+   * Answered from what the context already carried, so asking costs nothing.
+   * `download` is where the current package is; Chrome cannot install it for
+   * a side-loaded extension, so the person is handed the file and told.
+   */
+  async updateAvailable() {
+    const { host } = await settings();
+    const installed = chrome.runtime.getManifest().version;
+    const available = contextCache.hostVersion;
+    return {
+      installed,
+      available,
+      newer: isNewerVersion(available, installed),
+      download: host ? `${host}/api/result-filler/package?host=${encodeURIComponent(host)}` : null,
     };
   },
 

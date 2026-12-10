@@ -15,7 +15,7 @@
  *   npm run api          (in one terminal)
  *   node scripts/result-filler-check.mjs
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const BASE = process.env.API || 'http://127.0.0.1:4431/api';
@@ -946,6 +946,40 @@ const zip = await fetch(`${BASE}/result-filler/package`, { headers: { Authorizat
 const zipBytes = Buffer.from(await zip.arrayBuffer());
 check('the extension downloads as a zip', zip.status === 200 && zipBytes.subarray(0, 2).toString() === 'PK' && zipBytes.length > 8_000,
   `${zip.status} ${zipBytes.length} bytes`);
+
+/* ========================================================== keeping it current */
+section('A browser running an older filler is told');
+/*
+ * Chrome updates an extension it installed from its store, or one an
+ * enterprise policy installed. One a laboratory side-loaded, it never
+ * touches — so a host that has been updated goes on being read by whatever
+ * version each browser happens to hold, and nobody finds out. The host says
+ * which version it has; the extension compares and says so.
+ */
+/*
+ * Without this suite's own browser token: it was revoked a few checks ago,
+ * and a revoked browser is refused — correctly — before it reads anything.
+ * A request with no token is issued a fresh one, which is the ordinary path.
+ */
+const context = await j('/result-filler/context', { token: ADMIN });
+const manifestVersion = JSON.parse(
+  readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8')).version;
+check('the host says which extension version it holds',
+  typeof context.json?.extensionVersion === 'string' && context.json.extensionVersion.length > 0,
+  JSON.stringify(context.json?.extensionVersion));
+check('and it is the version the package actually carries',
+  context.json?.extensionVersion === manifestVersion,
+  `${context.json?.extensionVersion} vs ${manifestVersion}`);
+
+const extension = readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
+check('the extension asks whether it is behind', /async updateAvailable\(/.test(extension));
+check('and offers the package the host holds', /result-filler\/package\?host=/.test(extension));
+/*
+ * Compared number by number. A string comparison puts 1.9.0 after 1.10.0,
+ * and getting that backwards would nag every browser already up to date.
+ */
+check('versions are compared number by number, not as text',
+  /Number\.parseInt/.test(extension) && /isNewerVersion/.test(extension));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
