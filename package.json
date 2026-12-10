@@ -110,7 +110,8 @@
     "check:live-transmissions": "npx tsx scripts/live-transmissions-check.mjs",
     "check:lhims-demographics": "npx tsx scripts/lhims-demographics-check.mjs",
     "check:filler-display": "npx tsx scripts/filler-display-check.mjs",
-    "check:extreme-values": "npx tsx scripts/extreme-values-check.mjs"
+    "check:extreme-values": "npx tsx scripts/extreme-values-check.mjs",
+    "check:repeat-transmission": "npx tsx scripts/repeat-transmission-check.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",
