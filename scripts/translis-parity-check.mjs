@@ -412,6 +412,70 @@ console.log('---------------------------------------------');
     /firewall/i.test(String(reachabilityNote('0.0.0.0', 4330))));
 }
 
+/* ===========================================================================
+   The package a host hands out carries that host's name
+   ---------------------------------------------------------------------------
+   The server brands the extension and sets the filename it should be saved
+   under. The screen then overrode it with a hard-coded one, so a TransLis
+   installation served a package branded TransLis throughout and the browser
+   saved it as sechlims-result-filler.zip.
+   ========================================================================= */
+console.log('\nThe downloaded package is named by the host that served it');
+console.log('-----------------------------------------------------------');
+{
+  const screen = read('src/components/middleware/ResultFiller.tsx');
+  const code = screen.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  check('the screen does not hard-code a product into the filename',
+    !/anchor\.download\s*=\s*['"`][a-z]/i.test(code),
+    'a literal filename overrides what the server asked for');
+  check('it takes the name from the response', /fileNameFrom\(response\)/.test(code));
+  check('and falls back to this build\u2019s own product name', /PRODUCT\.toLowerCase\(\)/.test(code));
+
+  const packaging = read('server/services/resultFiller/packaging.ts');
+  check('the server names it after the product serving it',
+    /filename="\$\{slug\}-result-filler\.zip"/.test(packaging));
+  check('and rewrites the product name through the package', /function brand\(/.test(packaging));
+}
+
+/* ===========================================================================
+   Both products keep running after their window is closed
+   ---------------------------------------------------------------------------
+   Neither is only a screen. Each is the host its analysers transmit to, the
+   bridge reading their folders and ports, and the service the benches'
+   extensions ask for results. SECH_LIMS used to quit with its last window and
+   take all of that with it.
+   ========================================================================= */
+console.log('\nThe host outlives its window on both products');
+console.log('---------------------------------------------');
+{
+  const pair = [
+    ['SECH_LIMS', read('electron/main.ts'), read('scripts/copy-preload.mjs'), 'build-resources/tray.png'],
+    ['TransLis', read('translis/electron/main.ts'), read('scripts/copy-translis-preload.mjs'), 'build-resources/translis/tray.png'],
+  ];
+  for (const [name, main, copier, icon] of pair) {
+    const code = main.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    check(`${name} keeps a tray entry`, /new Tray\(/.test(code));
+    check(`${name} hides on close rather than quitting`,
+      /event\.preventDefault\(\)/.test(code) && /\.hide\(\)/.test(code));
+    /*
+     * Two ways to be right, and one way to be wrong. Either the handler is
+     * there and quits only when somebody chose to, or there is no handler
+     * and the window is hidden rather than closed so it never fires. What
+     * must not exist is a handler that quits unconditionally.
+     */
+    const handler = /window-all-closed'?,?\s*\(\)\s*=>\s*\{[\s\S]{0,200}?\}\)/.exec(code)?.[0] ?? '';
+    check(`${name} does not quit when the last window goes`,
+      !handler || /quitting/.test(handler),
+      'the last window closing still ends the host');
+    check(`${name} can start when the computer does`, /setLoginItemSettings/.test(code));
+    check(`${name} opens to the tray when it was started that way`, /'--hidden'/.test(code));
+    check(`${name} offers to quit, and says what that stops`,
+      /showMessageBoxSync/.test(code) && /Keep running/.test(code));
+    check(`${name} carries a tray icon into its build`, /tray\.png/.test(copier));
+    check(`and ${name}'s icon exists`, existsSync(join(ROOT, icon)), icon);
+  }
+}
+
 /* ------------------------------------------------------------------ summary */
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail === 0) {

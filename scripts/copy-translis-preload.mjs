@@ -23,6 +23,10 @@ const out = path.join(root, 'dist-translis-electron', 'translis', 'electron');
 const FILES = [
   [path.join(root, 'translis', 'electron', 'preload.cjs'), 'preload.cjs'],
   [path.join(root, 'build-resources', 'translis', 'tray.png'), 'tray.png'],
+  // The live transmission window the tray opens. Loaded from disk beside
+  // main.js, so it travels the same way the preload does.
+  [path.join(root, 'translis', 'electron', 'live.html'), 'live.html'],
+  [path.join(root, 'translis', 'electron', 'live.js'), 'live.js'],
 ];
 
 fs.mkdirSync(out, { recursive: true });
