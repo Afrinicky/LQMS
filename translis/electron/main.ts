@@ -145,6 +145,17 @@ function createWindow() {
     minWidth: 1024,
     minHeight: 680,
     show: false,
+    /*
+     * Started by the computer rather than by a person: stay out of the
+     * taskbar as well as off the screen.
+     *
+     * A window that is never shown is not in the taskbar on Windows, but the
+     * flag is set explicitly rather than relied upon — this runs on the
+     * analyser's PC all day, and a button for a window nobody opened is a
+     * button somebody closes, which is how a laboratory loses its host.
+     * Cleared the moment the window is genuinely shown.
+     */
+    skipTaskbar: startedHidden(),
     title: 'TransLis',
     /*
      * Frameless, with the window's own controls drawn by the application so
@@ -171,7 +182,11 @@ function createWindow() {
    * Opened at login, TransLis stays in the tray. Started by a person, it
    * shows itself. Either way the host behind it is already receiving.
    */
-  window.once('ready-to-show', () => { if (!startedHidden()) window?.show(); });
+  window.once('ready-to-show', () => {
+    if (startedHidden() || !window) return;
+    window.setSkipTaskbar(false);
+    window.show();
+  });
   void window.loadURL(baseUrl);
 
   // Closing the window leaves the host running. An analyser does not wait for
@@ -212,6 +227,9 @@ function createWindow() {
 function show() {
   if (!window) { createWindow(); return; }
   if (window.isMinimized()) window.restore();
+  // Opened at login it was kept out of the taskbar; asked for by a person it
+  // belongs there like any other window.
+  window.setSkipTaskbar(false);
   window.show();
   window.focus();
 }

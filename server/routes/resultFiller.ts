@@ -67,7 +67,8 @@ import {
   analyteKey, canonicalAnalyte,
 } from '../../shared/constants/formIntelligence.js';
 import { requireDevice } from '../services/resultFiller/devices.js';
-import { packageExtension } from '../services/resultFiller/packaging.js';
+import { packageExtension, packagedExtensionVersion } from '../services/resultFiller/packaging.js';
+import { pullFromMother } from '../services/meshForwarder.js';
 import { serverProductName } from '../services/productName.js';
 
 const F = 'analyser_middleware.result_filler';
@@ -302,6 +303,23 @@ function candidatesFrom(body: any): IdentifierCandidate[] {
 }
 
 /**
+ * Ask the mother for the samples this page is about.
+ *
+ * Does nothing at all on a host that is not a child, which is every host
+ * until somebody arranges otherwise.
+ */
+async function askTheMother(adapter: AdapterRow, candidates: IdentifierCandidate[]): Promise<void> {
+  try {
+    await pullFromMother(getDb, candidates.map(candidate => candidate.value), {
+      lookbackHours: Number(adapter.lookback_hours) || DEFAULT_LOOKBACK_HOURS,
+      kind: adapter.message_kind,
+      normaliser: String(adapter.normaliser),
+      matchLotNumber: adapter.message_kind === 'control' || adapter.message_kind === 'any',
+    });
+  } catch { /* the page fills from what this host holds */ }
+}
+
+/**
  * Try each identifier the page carries until one is recognised.
  *
  * The verdict returned is the FIRST that verified; if none did, the verdict of
@@ -443,6 +461,14 @@ export function resultFillerRoutes() {
       // forms because it arrives on the same call and changes as rarely.
       display: currentFillerDisplay(getDb),
       /*
+       * The version of the extension this host holds.
+       *
+       * A side-loaded extension does not update itself, so the browser has
+       * no way of knowing it is behind unless it is told. Sent on a call the
+       * extension already makes.
+       */
+      extensionVersion: packagedExtensionVersion(),
+      /*
        * How to read a page, sent rather than built into the extension.
        *
        * The rules for recognising an identifier are the same rules the API
@@ -469,13 +495,23 @@ export function resultFillerRoutes() {
    * a match — more so, because it is the one the person needs to see before
    * they type anything in by hand.
    */
-  router.post('/verify', requirePermission(F, 'view'), requireDevice, (req, res) => {
+  router.post('/verify', requirePermission(F, 'view'), requireDevice, async (req, res) => {
     const db = getDb();
     const adapter = db.prepare('SELECT * FROM rf_adapters WHERE adapter_code = ? AND is_active = 1')
       .get(String(req.body?.adapterCode ?? '')) as AdapterRow | undefined;
     if (!adapter) return res.status(404).json({ error: 'No active form adapter matches this page.' });
 
     const candidates = candidatesFrom(req.body);
+    /*
+     * A unit with two analysers has two hosts. This one asks the mother for
+     * anything it does not hold, and keeps what comes back — so everything
+     * below runs against the local database exactly as it always has, and a
+     * result from the other machine is matched, converted and written by the
+     * same code as one from this machine's own analyser.
+     *
+     * A mother who does not answer costs a few seconds and nothing else.
+     */
+    await askTheMother(adapter, candidates);
     const { verdict, candidate, tried } = verifyCandidates(db, adapter, candidates);
     const fields = tidyDetectedFields(req.body?.detectedFields);
     const identifiers = tidyDetectedIdentifiers(req.body?.detectedIdentifiers);
@@ -554,7 +590,7 @@ export function resultFillerRoutes() {
    * belongs. A plan is issued only for a transmission that still matches the
    * identifier on the form at the moment the button is pressed.
    */
-  router.post('/populate', requirePermission(F, 'view'), requireDevice, (req, res) => {
+  router.post('/populate', requirePermission(F, 'view'), requireDevice, async (req, res) => {
     const db = getDb();
     const adapter = db.prepare('SELECT * FROM rf_adapters WHERE adapter_code = ? AND is_active = 1')
       .get(String(req.body?.adapterCode ?? '')) as AdapterRow | undefined;
@@ -565,6 +601,10 @@ export function resultFillerRoutes() {
     // belongs. A plan is issued only for a transmission that still matches an
     // identifier on the form at the moment the button is pressed.
     const candidates = candidatesFrom(req.body);
+    // The same ask as on verify. Pressing the button is a second check, and a
+    // check that could not see the other machine's results would refuse a
+    // fill that verify had just allowed.
+    await askTheMother(adapter, candidates);
     const { verdict, candidate } = verifyCandidates(db, adapter, candidates);
     if (!statusAllowsFill(verdict.status)) {
       return res.status(409).json({ error: verdict.summary, status: verdict.status });

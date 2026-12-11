@@ -7005,7 +7005,55 @@ CREATE INDEX IF NOT EXISTS idx_instrument_messages_forward ON instrument_message
     const cols = new Set((database.prepare("PRAGMA table_info(instrument_messages)").all() as Array<{ name: string }>).map(c => c.name));
     if (!cols.has('message_hash')) database.exec('ALTER TABLE instrument_messages ADD COLUMN message_hash TEXT');
     database.exec('CREATE INDEX IF NOT EXISTS idx_instrument_messages_hash ON instrument_messages(link_id, message_hash)');
+
+    /* ----------------------------------------------------------------------
+       One laboratory, several hosts.
+       ----------------------------------------------------------------------
+       A unit with two analysers has two machines running this software, one
+       per analyser, and a bench standing at either of them can only populate
+       from the one in front of it. So one host is named the MOTHER and the
+       others become her CHILDREN: each child keeps every transmission it
+       receives, exactly as it does now, and also sends a copy to the mother.
+
+       `mesh_status` is that copy's journey, held on the message itself the
+       way `forward_status` holds the journey to the LIS. A child that cannot
+       reach the mother keeps the message pending and tries again, so an
+       outage delays results rather than losing them.
+
+       `mesh_origin` is set on the MOTHER's copy: the name of the child it
+       came from, so a bench can see which machine ran the sample.
+       ------------------------------------------------------------------- */
+    if (!cols.has('mesh_status')) {
+      database.exec("ALTER TABLE instrument_messages ADD COLUMN mesh_status TEXT NOT NULL DEFAULT 'not_required'");
+    }
+    if (!cols.has('mesh_attempts')) {
+      database.exec('ALTER TABLE instrument_messages ADD COLUMN mesh_attempts INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!cols.has('mesh_error')) database.exec('ALTER TABLE instrument_messages ADD COLUMN mesh_error TEXT');
+    if (!cols.has('mesh_origin')) database.exec('ALTER TABLE instrument_messages ADD COLUMN mesh_origin TEXT');
+    database.exec('CREATE INDEX IF NOT EXISTS idx_instrument_messages_mesh ON instrument_messages(mesh_status)');
   }
+
+  /* ------------------------------------------------------------------------
+     The children a mother has heard from.
+     ------------------------------------------------------------------------
+     Kept so an administrator can see which machines are reporting and when
+     each last did, which is the one question worth asking of an arrangement
+     like this: is anything missing.
+     --------------------------------------------------------------------- */
+  database.exec(`
+CREATE TABLE IF NOT EXISTS mesh_children (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  -- The child's own identifier, which it generates once and keeps.
+  host_key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  product TEXT,
+  last_seen_at TEXT,
+  messages_received INTEGER NOT NULL DEFAULT 0,
+  first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_mesh_children_seen ON mesh_children(last_seen_at);
+`);
 
   // Carrying a result INTO LHIMS, and taking a copy OUT of its middleware.
   //

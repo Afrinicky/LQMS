@@ -48,6 +48,8 @@ import { translisRoutes } from './routes.js';
 import { seedTransLis, setupComplete } from './seed.js';
 import { listenHost, listenPort } from './network.js';
 import { startTransLisServices } from './services.js';
+import { meshRoutes } from '../../server/routes/mesh.js';
+import { startMeshForwarder } from '../../server/services/meshForwarder.js';
 
 /** Where the built TransLis renderer lives, when there is one. */
 function rendererDir(): string | null {
@@ -101,6 +103,11 @@ export function createTransLisServer() {
    * filler and the engine hold the same figure back.
    */
   installExtremeLimits(getDb);
+  /*
+   * A child sends its transmissions on to the mother. On a host that is not
+   * a child this sweeps nothing and costs nothing.
+   */
+  startMeshForwarder(getDb);
   installFormulaStore(getDb);
 
   const app = express();
@@ -115,6 +122,7 @@ export function createTransLisServer() {
   app.use('/api/instrument-links', instrumentLinkRoutes());
   app.use('/api/middleware', middlewareRoutes());
   app.use('/api/result-filler', resultFillerRoutes());
+  app.use('/api/mesh', meshRoutes());
   app.use('/api/transmission-reports', transmissionReportRoutes());
 
   const dir = rendererDir();

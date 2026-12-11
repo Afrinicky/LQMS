@@ -469,6 +469,16 @@ console.log('---------------------------------------------');
       'the last window closing still ends the host');
     check(`${name} can start when the computer does`, /setLoginItemSettings/.test(code));
     check(`${name} opens to the tray when it was started that way`, /'--hidden'/.test(code));
+    /*
+     * And stays off the taskbar. A window that is never shown is not in the
+     * taskbar on Windows, but the flag is set rather than relied upon: this
+     * runs on the analyser's PC all day, and a button for a window nobody
+     * opened is a button somebody closes.
+     */
+    check(`${name} keeps a background start off the taskbar`,
+      /skipTaskbar:\s*startedHidden\(\)/.test(code));
+    check(`and ${name} puts it back when a person asks for the window`,
+      /setSkipTaskbar\(false\)/.test(code));
     check(`${name} offers to quit, and says what that stops`,
       /showMessageBoxSync/.test(code) && /Keep running/.test(code));
     check(`${name} carries a tray icon into its build`, /tray\.png/.test(copier));

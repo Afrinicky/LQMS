@@ -54,6 +54,46 @@ export interface PackageOptions {
   product?: string;
 }
 
+/**
+ * The version of the extension this host holds.
+ *
+ * A side-loaded extension does not update itself: Chrome only does that for
+ * one installed from its store or by enterprise policy. So the host says
+ * which version it has, the extension compares that with its own, and a
+ * browser running an older one is told — once, where somebody will see it,
+ * with the new package one click away. Silence here is how a laboratory ends
+ * up running six different versions of the filler without knowing it.
+ */
+export function packagedExtensionVersion(): string | null {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(extensionRoot(), 'manifest.json'), 'utf8'));
+    const version = String(manifest?.version ?? '').trim();
+    return version || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is `available` a later version than `installed`?
+ *
+ * Compared number by number, so 1.10.0 is after 1.9.0 — which a string
+ * comparison gets backwards, and getting it backwards would nag every
+ * browser that is already up to date.
+ */
+export function isNewerVersion(available: string | null, installed: string | null): boolean {
+  if (!available || !installed) return false;
+  const parts = (value: string) => value.split('.').map(part => Number.parseInt(part, 10) || 0);
+  const left = parts(available);
+  const right = parts(installed);
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const a = left[i] ?? 0;
+    const b = right[i] ?? 0;
+    if (a !== b) return a > b;
+  }
+  return false;
+}
+
 /** Files whose text is rewritten on the way into the package. */
 const TEXT = /\.(js|html|json|css|md|txt)$/i;
 

@@ -10,6 +10,7 @@ import MiddlewareSetup from '../../../src/components/middleware/Setup';
 import MiddlewareDiagnostics from '../../../src/components/middleware/Diagnostics';
 import MiddlewareConnections from '../../../src/components/middleware/Connections';
 import MiddlewareDestinations from '../../../src/components/middleware/Destinations';
+import MiddlewareConnectedHosts from '../../../src/components/middleware/ConnectedHosts';
 import MiddlewareRouting from '../../../src/components/middleware/Routing';
 import MiddlewareParameterMappings from '../../../src/components/middleware/ParameterMappings';
 import MiddlewareMonitor from '../../../src/components/middleware/Monitor';
@@ -41,6 +42,7 @@ const TABS = [
   'Connection Setup',
   'Diagnostics',
   'Active Connections',
+  'Connected Hosts',
   'Destinations',
   'Routing & Mappings',
   'Parameter Mappings',
@@ -125,6 +127,7 @@ export default function Workspace() {
       {tab === 'Connection Setup' && <MiddlewareSetup {...shared} onOpen={setTab} />}
       {tab === 'Diagnostics' && <MiddlewareDiagnostics {...shared} />}
       {tab === 'Active Connections' && <MiddlewareConnections {...shared} onOpen={setTab} />}
+      {tab === 'Connected Hosts' && <MiddlewareConnectedHosts canConfigure={shared.canConfigure} />}
       {tab === 'Destinations' && <MiddlewareDestinations {...shared} />}
       {tab === 'Routing & Mappings' && <MiddlewareRouting {...shared} />}
       {tab === 'Parameter Mappings' && <MiddlewareParameterMappings {...shared} />}

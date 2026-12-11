@@ -90,6 +90,8 @@ import { requireMiddlewareOn } from './services/middlewareSwitch.js';
 import { seedDefaults } from './db/seed.js';
 import { config } from './config/index.js';
 import { resolveBindHost, resolvePort, recordBinding, hostIsLan, networkConfig, importLegacyChoices, bindHostOrFallback } from './services/hostBinding.js';
+import { meshRoutes } from './routes/mesh.js';
+import { startMeshForwarder } from './services/meshForwarder.js';
 
 /**
  * Resolve the directory that holds the built renderer (dist/index.html).
@@ -138,6 +140,11 @@ export function createApiServer() {
    * filler and the engine hold the same figure back.
    */
   installExtremeLimits(getDb);
+  /*
+   * A child sends its transmissions on to the mother. On a host that is not
+   * a child this sweeps nothing and costs nothing.
+   */
+  startMeshForwarder(getDb);
   /*
    * The formulae for parameters no analyser measures. The built-in catalogue
    * serves until a laboratory edits, disables or adds to it.
@@ -238,6 +245,11 @@ export function createApiServer() {
   app.use('/api/instrument-links', requireMiddlewareOn, instrumentLinkRoutes());
   app.use('/api/middleware', requireMiddlewareOn, middlewareRoutes());
   app.use('/api/result-filler', requireMiddlewareOn, resultFillerRoutes());
+  /*
+   * One laboratory, several hosts. Mounted on both products because a
+   * mother may be either, and a child may be either.
+   */
+  app.use('/api/mesh', meshRoutes());
   app.use('/api/transmission-reports', requireMiddlewareOn, transmissionReportRoutes());
   // The system's audit of itself: the live trail, and everything not done.
   app.use('/api/system-audit', systemAuditRoutes());

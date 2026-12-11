@@ -108,17 +108,25 @@ export function recordTransmission(db: DB, intake: TransmissionIntake): number {
  * same file swept twice, or a log rewound and read from the start. Anything
  * arriving from somewhere new is a delivery, whatever it happens to contain.
  */
-export function alreadyRecorded(db: DB, linkId: number, fingerprint: string, peer?: string | null): boolean {
+export function alreadyRecorded(db: DB, linkId: number | null, fingerprint: string, peer?: string | null): boolean {
   if (!fingerprint) return false;
   try {
     const source = String(peer ?? '').trim();
+    /*
+     * A transmission that came over the LAN belongs to no link of this
+     * host's, and `link_id = NULL` is true of nothing in SQL — written that
+     * way the question is always answered "no" and the same message is
+     * stored again on every offer. Asked as IS NULL it is answered.
+     */
+    const sameLink = linkId === null || linkId === undefined ? 'link_id IS NULL' : 'link_id = ?';
+    const linkArgs = linkId === null || linkId === undefined ? [] : [linkId];
     if (!source) {
-      return Boolean(db.prepare('SELECT id FROM instrument_messages WHERE link_id = ? AND message_hash = ?')
-        .get(linkId, fingerprint));
+      return Boolean(db.prepare(`SELECT id FROM instrument_messages WHERE ${sameLink} AND message_hash = ?`)
+        .get(...linkArgs, fingerprint));
     }
     return Boolean(db.prepare(`SELECT id FROM instrument_messages
-        WHERE link_id = ? AND message_hash = ? AND COALESCE(peer, '') = ?`)
-      .get(linkId, fingerprint, source));
+        WHERE ${sameLink} AND message_hash = ? AND COALESCE(peer, '') = ?`)
+      .get(...linkArgs, fingerprint, source));
   } catch {
     // Without the column, record it: a duplicate is visible, a lost result is not.
     return false;
