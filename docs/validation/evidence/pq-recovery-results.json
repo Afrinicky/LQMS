@@ -1,8 +1,8 @@
 {
   "suite": "SECH_LIMS Performance Qualification — backup and disaster recovery",
-  "executedAt": "2026-11-13T09:24:02.770Z",
-  "node": "v22.23.4",
-  "platform": "Linux 6.18.44-fc-v445",
+  "executedAt": "2026-12-14T18:07:42.554Z",
+  "node": "v22.23.5",
+  "platform": "Linux 6.18.44-fc-v1607",
   "tally": {
     "PASS": 16,
     "DEVIATION": 1
@@ -14,7 +14,7 @@
       "title": "A primary role is available to classify a staff record",
       "outcome": "PASS",
       "observed": "6 primary role(s) offered",
-      "at": "2026-11-13T09:24:01.556Z"
+      "at": "2026-12-14T18:07:41.780Z"
     },
     {
       "id": "PQ-1.1",
@@ -22,7 +22,7 @@
       "title": "Quality records can be created and are persisted",
       "outcome": "PASS",
       "observed": "3 of 3 staff records created (ids 1, 2, 3)",
-      "at": "2026-11-13T09:24:01.577Z"
+      "at": "2026-12-14T18:07:41.791Z"
     },
     {
       "id": "PQ-1.2",
@@ -30,23 +30,23 @@
       "title": "Those creations are written to the audit trail",
       "outcome": "PASS",
       "observed": "6 audit entries before backup",
-      "at": "2026-11-13T09:24:01.581Z"
+      "at": "2026-12-14T18:07:41.793Z"
     },
     {
       "id": "PQ-2.1",
       "requirement": "URS-DAT-02",
       "title": "A backup package is produced and named",
       "outcome": "PASS",
-      "observed": "fileName=sech-lims-backup-2026-11-13T09-24-01-585Z.zip",
-      "at": "2026-11-13T09:24:01.956Z"
+      "observed": "fileName=sech-lims-backup-2026-12-14T18-07-41-795Z.zip",
+      "at": "2026-12-14T18:07:42.036Z"
     },
     {
       "id": "PQ-2.2",
       "requirement": "URS-DAT-02",
       "title": "The backup package exists on disk with content",
       "outcome": "PASS",
-      "observed": "/tmp/sechlims-pq-1794561835869/backups/sech-lims-backup-2026-11-13T09-24-01-585Z.zip → 411362 bytes",
-      "at": "2026-11-13T09:24:01.956Z"
+      "observed": "/tmp/sechlims-pq-1797271658091/backups/sech-lims-backup-2026-12-14T18-07-41-795Z.zip → 420775 bytes",
+      "at": "2026-12-14T18:07:42.036Z"
     },
     {
       "id": "PQ-2.3",
@@ -54,7 +54,7 @@
       "title": "The backup carries a manifest describing its contents",
       "outcome": "PASS",
       "observed": "manifest.includes = [\"SQLite database\",\"uploads\",\"evidence\",\"config\",\"backup-manifest.json\"]",
-      "at": "2026-11-13T09:24:01.956Z"
+      "at": "2026-12-14T18:07:42.036Z"
     },
     {
       "id": "PQ-3.1",
@@ -62,23 +62,23 @@
       "title": "A record created after the backup is present before restore",
       "outcome": "PASS",
       "observed": "4 staff records live before restore (including the post-backup one)",
-      "at": "2026-11-13T09:24:01.966Z"
+      "at": "2026-12-14T18:07:42.041Z"
     },
     {
       "id": "PQ-4.1",
       "requirement": "URS-DAT-09",
       "title": "Restore from a registered backup completes",
       "outcome": "PASS",
-      "observed": "→ 200 {\"ok\":true,\"message\":\"Restore completed. The database and files were replaced from the backup. Users may need to sign in again.\",\"safetyBackup\":\"pre-restore-2026-11-13T09-24-01-975",
-      "at": "2026-11-13T09:24:02.282Z"
+      "observed": "→ 200 {\"ok\":true,\"message\":\"Restore completed. The database and files were replaced from the backup. Users may need to sign in again.\",\"safetyBackup\":\"pre-restore-2026-12-14T18-07-42-047",
+      "at": "2026-12-14T18:07:42.269Z"
     },
     {
       "id": "PQ-4.2",
       "requirement": "URS-DAT-10",
       "title": "Restore writes a pre-restore safety snapshot first",
       "outcome": "PASS",
-      "observed": "safetyBackup=pre-restore-2026-11-13T09-24-01-975Z.zip",
-      "at": "2026-11-13T09:24:02.282Z"
+      "observed": "safetyBackup=pre-restore-2026-12-14T18-07-42-047Z.zip",
+      "at": "2026-12-14T18:07:42.270Z"
     },
     {
       "id": "PQ-4.3",
@@ -86,7 +86,7 @@
       "title": "Users can sign in again after a restore",
       "outcome": "PASS",
       "observed": "→ 200",
-      "at": "2026-11-13T09:24:02.752Z"
+      "at": "2026-12-14T18:07:42.545Z"
     },
     {
       "id": "PQ-4.4",
@@ -94,7 +94,7 @@
       "title": "Every record present at backup time is present after restore",
       "outcome": "PASS",
       "observed": "restored 3 staff records: PQ Recovery Subject A | PQ Recovery Subject B | PQ Recovery Subject C",
-      "at": "2026-11-13T09:24:02.757Z"
+      "at": "2026-12-14T18:07:42.547Z"
     },
     {
       "id": "PQ-4.5",
@@ -102,7 +102,7 @@
       "title": "Records created after the backup are correctly absent after restore",
       "outcome": "PASS",
       "observed": "\"PQ Post-Backup Subject\" present after restore: false",
-      "at": "2026-11-13T09:24:02.757Z"
+      "at": "2026-12-14T18:07:42.547Z"
     },
     {
       "id": "PQ-4.6",
@@ -110,7 +110,7 @@
       "title": "The audit trail survives the restore intact",
       "outcome": "PASS",
       "observed": "6 entries before backup, 7 after restore",
-      "at": "2026-11-13T09:24:02.760Z"
+      "at": "2026-12-14T18:07:42.548Z"
     },
     {
       "id": "PQ-4.7",
@@ -118,7 +118,7 @@
       "title": "The restore itself is recorded in the audit trail",
       "outcome": "PASS",
       "observed": "A \"restore\" entry is present in the restored trail.",
-      "at": "2026-11-13T09:24:02.760Z"
+      "at": "2026-12-14T18:07:42.549Z"
     },
     {
       "id": "PQ-5.1",
@@ -126,7 +126,7 @@
       "title": "A data-integrity scan of the recovered system passes",
       "outcome": "PASS",
       "observed": "→ 200 recordsChecked=7 issuesFound=0 status=passed",
-      "at": "2026-11-13T09:24:02.767Z"
+      "at": "2026-12-14T18:07:42.552Z"
     },
     {
       "id": "PQ-5.2",
@@ -134,7 +134,7 @@
       "title": "The host remains operational after a restore",
       "outcome": "PASS",
       "observed": "GET /health → 200",
-      "at": "2026-11-13T09:24:02.769Z"
+      "at": "2026-12-14T18:07:42.553Z"
     },
     {
       "id": "PQ-5.3",
@@ -142,7 +142,7 @@
       "title": "The restored archive could be proven authentic before use",
       "outcome": "DEVIATION",
       "observed": "No checksum is stored with the package and none is computed before the restore overwrites live data. The restore validates that the ZIP opens, not that it is the archive the laboratory took.",
-      "at": "2026-11-13T09:24:02.769Z"
+      "at": "2026-12-14T18:07:42.553Z"
     }
   ]
 }

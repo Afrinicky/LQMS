@@ -61,6 +61,17 @@ const expect = (id, req, title, condition, observed) =>
 
 /* ---------------------------------------------------------------- transport */
 
+/**
+ * Put a signature image on a staff record, the way Personnel would.
+ *
+ * A one-pixel PNG: this suite is proving that a signature can be captured and
+ * bound to a record, not what it looks like.
+ */
+const ONE_PIXEL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64');
+
+
 async function call(pathname, { token, method = 'GET', body, headers = {}, raw = false } = {}) {
   const res = await fetch(`${BASE}${pathname}`, {
     method,
@@ -77,6 +88,17 @@ async function call(pathname, { token, method = 'GET', body, headers = {}, raw =
 
 const login = (username, password) =>
   call('/auth/login', { method: 'POST', body: { username, password } });
+
+async function putSignatureOnFile() {
+  const form = new FormData();
+  form.append('file', new Blob([ONE_PIXEL_PNG], { type: 'image/png' }), 'oq-signature.png');
+  const res = await fetch(`${BASE}/signatures/me`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session.admin}` },
+    body: form,
+  });
+  return { status: res.status, json: await res.json().catch(() => null) };
+}
 
 /* -------------------------------------------------------------- host control */
 
@@ -250,7 +272,7 @@ async function suiteAuthentication() {
   // Part 11 §11.300(b) / ISO 27001 A.5.17 — password quality.
   const weakUser = await call('/users', {
     token: session.admin, method: 'POST',
-    body: { username: 'oq_weak', password: 'password', fullName: 'OQ Weak Password', roleId: await technicianRoleId() },
+    body: { username: 'oq_weak', password: 'password', fullName: 'OQ Weak Password', roleId: await technicianRoleId(), sectionId: await clinicalUnitId() },
   });
   record('OQ-3.7', 'URS-SEC-06', 'Password complexity is enforced when an account is created',
     weakUser.status === 400 ? 'PASS' : 'DEVIATION',
@@ -260,7 +282,7 @@ async function suiteAuthentication() {
 
   const shortPw = await call('/users', {
     token: session.admin, method: 'POST',
-    body: { username: 'oq_short', password: 'abc', fullName: 'OQ Short', roleId: await technicianRoleId() },
+    body: { username: 'oq_short', password: 'abc', fullName: 'OQ Short', roleId: await technicianRoleId(), sectionId: await clinicalUnitId() },
   });
   expect('OQ-3.8', 'URS-SEC-06', 'Minimum password length is enforced',
     shortPw.status === 400, `A 3-character password → ${shortPw.status} ${JSON.stringify(shortPw.json)}`);
@@ -279,6 +301,24 @@ async function suiteAuthentication() {
   record('OQ-3.10', 'URS-SEC-09', 'Sessions expire after a defined period',
     'INFO',
     'Sessions carry a fixed 12-hour absolute expiry set at issue (auth_sessions.expires_at). There is no inactivity timeout: an unattended signed-in workstation stays usable for the remainder of the 12 hours.');
+}
+
+/**
+ * A clinical unit for the restricted account to belong to.
+ *
+ * A Medical Laboratory Technician cannot exist outside one — the register
+ * refuses the account without a unit, which is correct and is itself an
+ * operational control. This suite used to create the account without one, so
+ * every case from OQ-4.1 onwards that needed that account failed for want of a
+ * field rather than for want of a control, and OQ-3.7 recorded a PASS because
+ * the unit rule answered before the password rule was ever reached.
+ */
+let _clinicalUnitId = null;
+async function clinicalUnitId() {
+  if (_clinicalUnitId) return _clinicalUnitId;
+  const units = await call('/sections', { token: session.admin });
+  _clinicalUnitId = (units.json ?? [])[0]?.id ?? null;
+  return _clinicalUnitId;
 }
 
 let _techRoleId = null;
@@ -311,7 +351,7 @@ async function suiteAuthorisation() {
   const roleId = await technicianRoleId();
   const created = await call('/users', {
     token: session.admin, method: 'POST',
-    body: { username: TECH.username, password: TECH.password, fullName: TECH.fullName, roleId },
+    body: { username: TECH.username, password: TECH.password, fullName: TECH.fullName, roleId, sectionId: await clinicalUnitId() },
   });
   expect('OQ-4.1', 'URS-SEC-10', 'An administrator can create a restricted user account',
     created.status === 201, `POST /users → ${created.status} ${JSON.stringify(created.json)}`);
@@ -327,7 +367,7 @@ async function suiteAuthorisation() {
 
   const deniedCreate = await call('/users', {
     token: session.tech, method: 'POST',
-    body: { username: 'oq_escalated', password: 'Escalate!2026', fullName: 'Escalated', roleId },
+    body: { username: 'oq_escalated', password: 'Escalate!2026', fullName: 'Escalated', roleId, sectionId: await clinicalUnitId() },
   });
   expect('OQ-4.4', 'URS-SEC-11', 'A restricted user cannot create accounts (no privilege escalation)',
     deniedCreate.status === 403, `POST /users as ${TECH.username} → ${deniedCreate.status}`);
@@ -423,9 +463,48 @@ async function suiteAuditTrail() {
 async function suiteSignatures() {
   console.log('\n[OQ-6] Electronic signatures');
 
+  /*
+   * Nothing in this system may be signed by somebody with no signature on
+   * file. That is a control in its own right and is tested at OQ-6.4a below;
+   * here it is a precondition, so the validation administrator is given one
+   * before the signing cases run. Without it OQ-6.1 to 6.3 failed on a missing
+   * image rather than on the signing itself, and reported the signature
+   * machinery as absent when it is present.
+   */
+  const unsigned = await call('/signatures', {
+    token: session.admin, method: 'POST',
+    body: { moduleKey: 'documents', recordType: 'documents', recordId: '1', purpose: 'oq_no_signature_on_file' },
+  });
+
+  /*
+   * The validation administrator is set up to sign the way any signatory is:
+   * a record on the personnel register, the login linked to it, and a
+   * signature captured onto it. First-time setup creates the administrator's
+   * LOGIN only, with no register entry, so until this is done there is nobody
+   * for a signature to belong to.
+   */
+  const whoami = await call('/auth/me', { token: session.admin });
+  const adminUserId = whoami.json?.user?.id ?? whoami.json?.id ?? null;
+  const adminRoleId = whoami.json?.user?.roleId ?? whoami.json?.roleId ?? null;
+  const ownRecord = await call('/staff', {
+    token: session.admin, method: 'POST',
+    body: {
+      fullName: ADMIN.fullName, email: 'oq.administrator@lab.test',
+      primaryRoleId: adminRoleId, sectionId: await clinicalUnitId(),
+    },
+  });
+  const adminStaffId = ownRecord.json?.id ?? null;
+  if (adminUserId && adminStaffId) {
+    await call(`/users/${adminUserId}`, { token: session.admin, method: 'PUT', body: { staffId: adminStaffId } });
+    await putSignatureOnFile();
+  }
+
   const staff = await call('/staff', {
     token: session.admin, method: 'POST',
-    body: { fullName: 'OQ Signatory', email: 'oq.signatory@lab.test' },
+    body: {
+      fullName: 'OQ Signatory', email: 'oq.signatory@lab.test',
+      primaryRoleId: await technicianRoleId(), sectionId: await clinicalUnitId(),
+    },
   });
   const target = { moduleKey: 'documents', recordType: 'documents', recordId: String(staff.json?.id ?? 1) };
 
@@ -449,6 +528,10 @@ async function suiteSignatures() {
   expect('OQ-6.4', 'URS-SIG-04', 'Signing is refused without an authenticated identity',
     (await call('/signatures', { method: 'POST', body: { ...target, purpose: 'anonymous' } })).status === 401,
     'An unauthenticated POST /signatures is refused.');
+
+  expect('OQ-6.4a', 'URS-SIG-04', 'Signing is refused to a signer with no signature on file',
+    unsigned.status === 400 && unsigned.json?.code === 'signature_required',
+    `Before a signature was on file, POST /signatures → ${unsigned.status} ${JSON.stringify(unsigned.json?.code ?? unsigned.json)}`);
 
   // Part 11 §11.200(a)(1)(ii): within a continuous session, at least one
   // signature component must be re-entered at the moment of signing.
