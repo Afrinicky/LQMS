@@ -144,7 +144,7 @@ jobs:
             release-translis/*.blockmap
             release-translis/*.yml
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
 
       # On a published release OR a pushed v* tag, publish the installer so a
       # facility can download it without a GitHub account that can reach
