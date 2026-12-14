@@ -60,6 +60,7 @@
     "check:result-filler": "node scripts/result-filler-check.mjs",
     "check:middleware-engine": "npx tsx scripts/middleware-engine-check.mjs",
     "check:mesh": "npx tsx scripts/mesh-check.mjs",
+    "check:serial-link": "npx tsx scripts/serial-link-check.mjs",
     "check:connected-hosts": "node scripts/connected-hosts-check.mjs",
     "check:attestations": "node scripts/attestation-list-check.mjs",
     "check:training": "node scripts/training-record-check.mjs",
@@ -117,13 +118,13 @@
     "check:filler-bubble": "xvfb-run -a npx tsx scripts/filler-bubble-check.mjs"
   },
   "dependencies": {
-    "@capacitor/android": "^6.2.0",
+    "@capacitor/android": "^6.2.4",
     "@capacitor/app": "^6.0.2",
     "@capacitor/camera": "^6.1.2",
     "@capacitor/core": "^6.2.0",
     "@capacitor/filesystem": "^6.0.2",
     "@capacitor/geolocation": "^6.1.0",
-    "@capacitor/ios": "^6.2.0",
+    "@capacitor/ios": "^6.2.4",
     "@capacitor/preferences": "^6.0.3",
     "@capacitor/splash-screen": "^6.0.3",
     "@capacitor/status-bar": "^6.0.2",

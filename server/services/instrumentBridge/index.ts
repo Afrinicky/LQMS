@@ -55,6 +55,7 @@ import {
 const BT1500_POLL_MS = 15_000;
 import {
   LINK_CLOSE_AFTER_MS, LINK_FOLDER_POLL_MS, LINK_IDLE_FLUSH_MS, LINK_MAX_FRAME_BYTES, LINK_RECONNECT_MS,
+  SERIAL_MAX_RETRY_MS,
   classifyMessage, linkForwards, linkIsOurs, mapAnalyte, modeIsPassive,
 } from '../../../shared/constants/instruments.js';
 import {
@@ -64,6 +65,7 @@ import {
 import { queueForMother } from '../meshForwarder.js';
 import { alreadyRecorded, parkControlRun, recordTransmission } from './intake.js';
 import { diagnoseWatchPath } from './watchPath.js';
+import { describeSerialFault, listSerialPorts, type SerialFault } from './serialPort.js';
 import { convertValue } from '../../../shared/constants/units.js';
 
 /**
@@ -393,6 +395,8 @@ class Link {
   private server: net.Server | null = null;
   private socket: net.Socket | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  /** How long this link waits before trying its serial port again. */
+  private serialBackoffMs = LINK_RECONNECT_MS;
   /**
    * The BT1500 asks for nothing and offers nothing until it is asked.
    *
@@ -654,6 +658,29 @@ class Link {
     };
     const described = `${path} at ${settings.baudRate} ${settings.dataBits}${settings.parity[0].toUpperCase()}${settings.stopBits}`;
 
+    /*
+     * One timer, and a patience that grows.
+     *
+     * Two things were wrong here. Each failure assigned `this.reconnectTimer`
+     * without clearing what was already in it, so a failed open and a close
+     * arriving together left two timers running and only one handle to cancel
+     * — and every pass round doubled it. And a port Windows refuses to
+     * configure was retried every fifteen seconds for as long as the host was
+     * switched on, writing the same line into the log some six thousand times
+     * a day. A fault that cannot come right on its own is now reported once
+     * and then checked ever more slowly, up to a few minutes, so that an
+     * adapter somebody has actually repaired is still picked up without
+     * anybody restarting anything.
+     */
+    const reopen = (fault: SerialFault | null) => {
+      if (this.stopping) return;
+      if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+      this.serialBackoffMs = fault && !fault.transient
+        ? Math.min(SERIAL_MAX_RETRY_MS, Math.max(LINK_RECONNECT_MS, this.serialBackoffMs) * 2)
+        : LINK_RECONNECT_MS;
+      this.reconnectTimer = setTimeout(() => { void open(); }, this.serialBackoffMs);
+    };
+
     const open = async () => {
       if (this.stopping) return;
       this.setState('connecting', `Opening ${described}`);
@@ -671,47 +698,6 @@ class Link {
       }
 
       const port = new SerialPort(settings);
-      port.open((error: Error | null) => {
-        if (!error) return;
-        /*
-         * The two faults worth telling apart, because they need opposite
-         * actions: a port that is not there at all, and one another program
-         * already has. On Windows the analyser's own software holding the port
-         * is much the commoner of the two, and it looks identical to a wiring
-         * fault unless it is said outright.
-         */
-        /*
-         * The fault this arrangement actually produces, and what to do about
-         * it — because "access denied" on its own sends somebody looking at
-         * permissions, which is never the answer here.
-         *
-         * A BT1500 has no interface of its own. Biotecnica's software on the
-         * attached PC holds the serial port it sends out of, and a serial port
-         * carries one program at each end. Two programs on ONE computer cannot
-         * share it: what that software transmits goes down the cable, not to
-         * anything else on the same machine. So either this link runs on
-         * another computer at the far end of that cable, or the PC is given a
-         * pair of linked virtual ports so the software can send into one while
-         * this link reads the other.
-         */
-        const text = /access denied|resource busy|cannot open|busy/i.test(error.message)
-          ? `${path} is already open in another program — on a BT1500 PC that is almost always the analyser's own `
-            + 'software, which holds the port it sends results out of. A serial port cannot be shared by two '
-            + 'programs on one computer: what that software transmits goes down the cable, not to anything else on '
-            + 'this machine. Either run this link on the computer at the other end of that cable, or install a '
-            + 'linked pair of virtual ports on this one and have the analyser software send into one while this '
-            + 'link reads the other.'
-          : `${path} could not be opened: ${error.message}`;
-        this.setState('error', text, error.message);
-        if (!this.stopping) this.reconnectTimer = setTimeout(() => { void open(); }, LINK_RECONNECT_MS);
-      });
-
-      port.on('open', () => {
-        this.setState('connected', `Open on ${described}`);
-        try {
-          this.getDb().prepare('UPDATE instrument_links SET last_connected_at = CURRENT_TIMESTAMP WHERE id = ?').run(this.id);
-        } catch { /* not worth dropping a link over */ }
-      });
 
       /*
        * The adapter. `attach` wants the handful of things a socket does, and a
@@ -731,14 +717,59 @@ class Link {
         on: (event: string, handler: (...args: any[]) => void) => { port.on(event, handler); return line; },
       };
 
-      this.attach(line as unknown as net.Socket, described);
-      this.socket = line as unknown as net.Socket;
+      port.open(async (error: Error | null) => {
+        if (!error) return;
+        /*
+         * What went wrong, in words, with what to do about it. Which fault it
+         * is — no such port, a port another program holds, a port whose
+         * device will not take settings — is read from where Windows gave up,
+         * and the telling apart lives in serialPort.ts with the reasoning.
+         *
+         * The port list is read HERE, at the moment of the failure, rather
+         * than taken from what was configured: an adapter that has fallen off
+         * the bus is absent from it, and that absence is half the answer.
+         */
+        const { ports } = await listSerialPorts();
+        const fault = describeSerialFault(path, error.message, ports);
+        /*
+         * A link whose port never opened is NOT running, and must not be
+         * counted as one. Leaving this set is what put "1 running" beside
+         * "1 failing" on the same screen, above a link that had never once
+         * opened its port.
+         */
+        this.opened = false;
+        this.setState('error', fault.fix ? `${fault.note} ${fault.fix}` : fault.note, fault.label);
+        reopen(fault);
+      });
+
+      port.on('open', () => {
+        this.opened = true;
+        this.serialBackoffMs = LINK_RECONNECT_MS;
+        this.setState('connected', `Open on ${described}`);
+        try {
+          this.getDb().prepare('UPDATE instrument_links SET last_connected_at = CURRENT_TIMESTAMP WHERE id = ?').run(this.id);
+        } catch { /* not worth dropping a link over */ }
+
+        /*
+         * Only now is the link wired up.
+         *
+         * `attach` used to run whatever the open had done, so a port that
+         * never opened was given framing, idle timers and a silence report,
+         * and the register was told the analyser was connected. That is why a
+         * link against a dead adapter reported itself connected for a moment
+         * before failing, and why each retry left another set of handlers
+         * behind on a port that was already gone.
+         */
+        this.attach(line as unknown as net.Socket, described);
+        this.socket = line as unknown as net.Socket;
+      });
 
       port.on('close', () => {
         this.socket = null;
+        this.opened = false;
         if (this.stopping) return;
         this.setState('connecting', `The serial port closed; reopening every ${Math.round(LINK_RECONNECT_MS / 1000)}s`);
-        this.reconnectTimer = setTimeout(() => { void open(); }, LINK_RECONNECT_MS);
+        reopen(null);
       });
     };
 

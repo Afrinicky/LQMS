@@ -265,6 +265,18 @@ export const LINK_PROTOCOL_HINTS: Record<LinkProtocol, string> = {
 export const LINK_MESSAGE_TIMEOUT_MS = 30_000;
 /** How long between reconnection attempts in client mode. */
 export const LINK_RECONNECT_MS = 15_000;
+/**
+ * The longest a cabled link waits before looking at its port again.
+ *
+ * A serial fault that cannot come right on its own — an adapter Windows
+ * refuses to configure, a port that is not there — was retried every fifteen
+ * seconds for as long as the host was switched on, which wrote the same line
+ * into the log some six thousand times a day and buried everything else in
+ * it. Such a fault is now reported once and then checked ever more slowly, up
+ * to this, so that an adapter somebody has actually repaired is still picked
+ * up without anybody restarting anything.
+ */
+export const SERIAL_MAX_RETRY_MS = 300_000;
 /** A frame larger than this is a runaway, not a result. */
 export const LINK_MAX_FRAME_BYTES = 512 * 1024;
 /**

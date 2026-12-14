@@ -176,10 +176,20 @@ jobs:
         run: npm ci
 
       # The operational qualification measures this build against the
-      # requirements baseline NSD-SRS-001. It currently fails OQ-6.1 to 6.3 —
-      # electronic signatures — because that work sits on a branch that was
-      # never merged. Reported every run so the gap cannot be forgotten; not a
-      # gate, because no change to this branch can close it.
+      # requirements baseline NSD-SRS-001.
+      #
+      # It records no failures today: what it reports are DEVIATIONS, which are
+      # controls this build does not have (no password complexity rule, no
+      # inactivity timeout, no encryption at rest, sign-ins absent from the
+      # audit trail) and are open items in the validation package. It stays out
+      # of the gate because closing them is work nobody has done yet, not
+      # because a push broke them.
+      #
+      # It is still read every run. A FAILURE here, as distinct from a
+      # deviation, means a control the baseline requires has stopped working —
+      # or that the suite can no longer set up what it needs to test, which is
+      # what happened when the register began requiring a clinical unit on an
+      # account and eleven cases from OQ-4.1 onwards could not run at all.
       - name: Operational qualification
         id: oq
         continue-on-error: true
@@ -197,6 +207,27 @@ jobs:
       - name: Dependency audit (full tree)
         if: always()
         run: npm audit || true
+
+      # Keep the evidence, and do not fail this job if GitHub cannot take it.
+      #
+      # The evidence set is fourteen kilobytes. When this upload fails it is
+      # because the account's artifact storage is full — the Windows and
+      # TransLis installers are ninety megabytes apiece and are kept for
+      # ninety days — and a full storage account is not a finding about the
+      # laboratory's software. Before this flag, that turned the whole job red
+      # and the register read as though the qualification had broken.
+      #
+      # It runs before the summary so the summary can say whether the evidence
+      # was actually attached, rather than asserting that it was.
+      - name: Retain qualification evidence
+        id: evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualification-evidence
+          path: docs/validation/evidence/
+          retention-days: 90
 
       # Put the answer where somebody will see it.
       #
@@ -235,14 +266,14 @@ jobs:
               '
             fi
             echo
-            echo "Full output is in the step logs; the evidence files are attached"
-            echo "to this run as \`qualification-evidence\`."
+            echo "Full output is in the step logs."
+            if [ "${{ steps.evidence.outcome }}" = "success" ]; then
+              echo "The evidence files are attached to this run as \`qualification-evidence\`."
+            else
+              echo "The evidence files could NOT be attached to this run"
+              echo "(\`${{ steps.evidence.outcome }}\`). This is a storage or upload"
+              echo "failure, not a qualification result; the evidence is in the step"
+              echo "log above and is reproducible with \`npm run validate:oq\`."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Retain qualification evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: qualification-evidence
-          path: docs/validation/evidence/
-          retention-days: 90
