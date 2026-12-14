@@ -60,6 +60,7 @@
     "check:result-filler": "node scripts/result-filler-check.mjs",
     "check:middleware-engine": "npx tsx scripts/middleware-engine-check.mjs",
     "check:mesh": "npx tsx scripts/mesh-check.mjs",
+    "check:serial-link": "npx tsx scripts/serial-link-check.mjs",
     "check:connected-hosts": "node scripts/connected-hosts-check.mjs",
     "check:attestations": "node scripts/attestation-list-check.mjs",
     "check:training": "node scripts/training-record-check.mjs",

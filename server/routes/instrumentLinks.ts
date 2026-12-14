@@ -30,6 +30,7 @@ import fs from 'node:fs';
 import { getDb } from '../db/database.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
+import { listSerialPorts, probeSerialPort } from '../services/instrumentBridge/serialPort.js';
 import { audit } from '../services/auditService.js';
 import { parseIntNullable } from './routeHelpers.js';
 import { getBridge, resolveTapTarget } from '../services/instrumentBridge/index.js';
@@ -133,29 +134,7 @@ export function instrumentLinkRoutes() {
    * would otherwise be impossible to choose, so the field stays typeable.
    */
   router.get('/serial-ports', requirePermission(MODULE, 'view'), async (_req, res) => {
-    try {
-      const { SerialPort } = await import('serialport');
-      const ports = await SerialPort.list();
-      res.json({
-        ports: ports.map(port => ({
-          path: port.path,
-          // friendlyName is Windows' own description of the device — "USB
-          // Serial Port (COM3)" — and is the thing that tells one identical
-          // adaptor from another. It is not on every platform's port record,
-          // which is why it is read defensively rather than declared.
-          label: [port.manufacturer, (port as { friendlyName?: string }).friendlyName ?? port.pnpId]
-            .filter(Boolean).join(' · ') || null,
-        })),
-        note: ports.length ? null : 'This computer reports no serial ports. Type the port in if the analyser is not powered on yet.',
-      });
-    } catch (error) {
-      /*
-       * Not an error the screen should shout about. A host with no serial
-       * driver, or one whose operating system will not enumerate ports, can
-       * still run a cabled link — the port is simply typed in.
-       */
-      res.json({ ports: [], note: `The port list could not be read here (${(error as Error).message}). Type the port in instead.` });
-    }
+    res.json(await listSerialPorts());
   });
 
   router.get('/profiles/:key/analytes', requirePermission(MODULE, 'view'), (req, res) => {
@@ -833,15 +812,37 @@ export function instrumentLinkRoutes() {
         link.remote_host ? `It dials ${link.remote_host}:${link.remote_port ?? '—'}.` : 'No analyser address is set.',
         link.remote_host ? undefined : 'Give the link the analyser\'s address and port.');
     } else if (link.mode === 'serial') {
-      add('address', 'The cable is open', link.messages_received > 0 ? 'ok' : 'todo',
-        link.serial_path
-          ? `${link.serial_path} at ${link.serial_baud ?? 9600} baud, ${link.serial_data_bits ?? 8} data bits, `
-            + `${link.serial_parity ?? 'none'} parity, ${link.serial_stop_bits ?? 1} stop bit, `
-            + `${String(link.serial_flow ?? 'hardware')} handshake. Every one of these must match the analyser's own service menu.`
-          : 'No serial port is set, so there is nothing to open.',
-        link.serial_path
-          ? undefined
-          : 'Give the link the port this computer calls the analyser — COM1 on Windows, /dev/ttyUSB0 on Linux.');
+      /*
+       * Opened, not recited.
+       *
+       * This step used to read the settings back — port, baud, data bits,
+       * parity — and declare the cable open without touching it. A laboratory
+       * could run it against an adapter Windows refused to configure, read
+       * "The cable is open", and be no wiser. The only way to know whether a
+       * port opens is to open it, so it is opened and closed again here.
+       *
+       * It is skipped while the link itself is running, because a serial port
+       * carries one program at each end: probing a port this host already
+       * holds would report it busy against itself.
+       */
+      if (!link.serial_path) {
+        add('address', 'The cable is open', 'todo', 'No serial port is set, so there is nothing to open.',
+          'Give the link the port this computer calls the analyser — COM1 on Windows, /dev/ttyUSB0 on Linux.');
+      } else if (running) {
+        add('address', 'The cable is open', 'ok',
+          `${link.serial_path} is open now, held by this link. Every setting on it must match the analyser's own `
+          + 'service menu for results to be understood.');
+      } else {
+        const probe = await probeSerialPort({
+          path: String(link.serial_path),
+          baudRate: Number(link.serial_baud) || 9600,
+          dataBits: Number(link.serial_data_bits) || 8,
+          stopBits: Number(link.serial_stop_bits) || 1,
+          parity: String(link.serial_parity || 'none'),
+          rtscts: String(link.serial_flow || 'hardware') === 'hardware',
+        });
+        add('address', 'The cable is open', probe.ok ? 'ok' : 'todo', probe.note, probe.fix ?? undefined);
+      }
     } else if (link.mode === 'file_drop') {
       // Which of the half-dozen reasons it is decides what somebody does next,
       // and the one most often true — a path read off the analyser's own
