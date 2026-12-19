@@ -48,11 +48,17 @@ const MODULES: Array<{ key: string; label: string; path: string }> = [
  * `view` on `analyser_middleware.overview` is what opens Live Monitoring and
  * the Message Explorer; `view` on `analyser_middleware.result_filler` is what
  * the extension itself authenticates against on every fill.
+ *
+ * They may also read and print a result as a laboratory report, from Result
+ * Reports or from the filler, and supply a patient detail the report cannot be
+ * printed without. The report's design, its examinations and its reference
+ * ranges stay with the administrator.
  */
 const STAFF_GRANTS: Array<[string, string[]]> = [
   ['analyser_middleware', ['view']],
   ['analyser_middleware.overview', ['view']],
   ['analyser_middleware.result_filler', ['view']],
+  ['analyser_middleware.reports', ['view', 'print']],
 ];
 
 /** Everything, for the one account that configures this installation. */
@@ -110,7 +116,7 @@ export function seedTransLis(db: Database.Database): void {
       for (const action of PERMISSION_ACTIONS) grant(admin, key, action, 1);
     }
 
-    // Staff are written as an explicit deny on everything first, then the three
+    // Staff are written as an explicit deny on everything first, then the
     // grants. Writing only the grants would leave every other key unrecorded,
     // and "unrecorded" is a different thing from "refused" the moment somebody
     // edits a profile — this way the refusal is on the record and visible.

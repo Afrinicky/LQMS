@@ -138,6 +138,94 @@ ipcMain.handle('translis:menu', (_event, at: { x?: number; y?: number } | undefi
   return null;
 });
 
+/*
+ * Printing a report.
+ *
+ * The page hands over the finished document and the shell prints it. Opening
+ * an empty window from the page and printing from inside it, as a browser
+ * does, could leave the person with nothing to see: from this frameless
+ * window the new one opened wherever the system put it, and a print that
+ * failed said so nowhere. Here the report opens over TransLis itself, the
+ * system's print dialog opens over the report, and the answer says whether it
+ * printed, was cancelled, or why it failed.
+ *
+ * The document is written to a temporary file rather than passed as a data
+ * address, because a report carrying a crest and scattergrams can be larger
+ * than an address may be. It is removed once the dialog closes.
+ */
+const PRINT_PAPERS = new Set(['A4', 'A5', 'Letter']);
+
+ipcMain.handle('translis:print', async (event, request: { html?: string; title?: string; paper?: string } | undefined) => {
+  const html = String(request?.html ?? '');
+  if (!html.trim()) return { ok: false, reason: 'There was nothing to print.' };
+  const paper = PRINT_PAPERS.has(String(request?.paper)) ? String(request?.paper) : 'A4';
+  const owner = BrowserWindow.fromWebContents(event.sender) ?? window ?? undefined;
+
+  const file = path.join(app.getPath('temp'), `translis-report-${process.pid}-${Date.now()}.html`);
+  try { fs.writeFileSync(file, html, 'utf8'); }
+  catch (e) { return { ok: false, reason: `The report could not be prepared for printing: ${(e as Error).message}` }; }
+
+  const area = owner?.getBounds();
+  const width = 860;
+  const height = area ? Math.max(480, Math.min(1080, area.height - 60)) : 960;
+  const sheet = new BrowserWindow({
+    parent: owner,
+    show: false,
+    width,
+    height,
+    x: area ? Math.round(area.x + Math.max(0, (area.width - width) / 2)) : undefined,
+    y: area ? Math.round(area.y + Math.max(0, (area.height - height) / 2)) : undefined,
+    title: String(request?.title || 'TransLis report').slice(0, 120),
+    backgroundColor: '#ffffff',
+    autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  // The report is a document. It opens nothing and goes nowhere.
+  sheet.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  sheet.webContents.on('will-navigate', navigation => navigation.preventDefault());
+
+  try {
+    await sheet.loadFile(file);
+    sheet.show();
+    sheet.focus();
+    const outcome = await new Promise<{ success: boolean; reason: string }>(resolve => {
+      sheet.webContents.print(
+        { silent: false, printBackground: true, pageSize: paper as 'A4' | 'A5' | 'Letter', margins: { marginType: 'none' } },
+        (success, failureReason) => resolve({ success, reason: String(failureReason ?? '') }),
+      );
+    });
+    if (outcome.success) return { ok: true };
+    if (/cancel/i.test(outcome.reason)) return { ok: false, cancelled: true };
+    /*
+     * No printer installed at all. The system dialog is never opened then, and
+     * the button reads Print / PDF, so the report is offered as a PDF instead
+     * of the person being told only that nothing could be printed.
+     */
+    if (/no printers|enumerate printers/i.test(outcome.reason)) {
+      const name = String(request?.title || 'Laboratory report').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 100) || 'Laboratory report';
+      const choice = await dialog.showSaveDialog(sheet, {
+        title: 'No printer is installed. Save the report as a PDF',
+        defaultPath: path.join(app.getPath('documents'), `${name}.pdf`),
+        filters: [{ name: 'PDF document', extensions: ['pdf'] }],
+      });
+      if (choice.canceled || !choice.filePath) return { ok: false, cancelled: true };
+      const pdf = await sheet.webContents.printToPDF({
+        printBackground: true, preferCSSPageSize: true, pageSize: paper as 'A4' | 'A5' | 'Letter',
+        margins: { top: 0, bottom: 0, left: 0, right: 0 },
+      });
+      fs.writeFileSync(choice.filePath, pdf);
+      return { ok: true, savedTo: choice.filePath };
+    }
+    return { ok: false, reason: outcome.reason || 'The printer did not accept the report.' };
+  } catch (e) {
+    return { ok: false, reason: (e as Error).message };
+  } finally {
+    if (!sheet.isDestroyed()) sheet.destroy();
+    fs.unlink(file, () => { /* a temporary file that is already gone */ });
+    owner?.focus();
+  }
+});
+
 function createWindow() {
   window = new BrowserWindow({
     width: 1400,

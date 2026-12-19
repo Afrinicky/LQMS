@@ -116,6 +116,8 @@ const mayRead = [
   ['live monitoring', '/middleware/messages'],
   ['the Result Filler', '/result-filler/overview'],
   ['the forms it fills', '/result-filler/adapters'],
+  ['the result reports', '/transmission-reports'],
+  ['the examinations a report is laid out by', '/transmission-reports/tests'],
 ];
 for (const [what, path] of mayRead) {
   const answer = await j(path, { token: staff });
@@ -130,6 +132,9 @@ const mayNot = [
   ['list the accounts', 'GET', '/translis/accounts', undefined],
   ['add an account', 'POST', '/translis/accounts', { username: 'sneak', password: 'Longenough1', fullName: 'S' }],
   ['reach the analyser links', 'GET', '/instrument-links', undefined],
+  ['change the examinations', 'POST', '/transmission-reports/tests', { name: 'Nowhere', testCode: 'NOWHERE', members: ['UREA'] }],
+  ['change the report design', 'PUT', '/transmission-reports/templates/DEFAULT', {}],
+  ['change a reference range', 'POST', '/transmission-reports/ranges', {}],
 ];
 for (const [what, method, path, body] of mayNot) {
   const answer = await j(path, { method, token: staff, body });

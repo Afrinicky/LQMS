@@ -4,17 +4,21 @@
  *   GET  /transmission-reports            the register, filtered
  *   GET  /transmission-reports/:id        one report, as data for the viewer
  *   GET  /transmission-reports/:id/print  the same report, as a page to print
+ *   POST /transmission-reports/:id/print  the same, with what the result page says (the filler)
  *   GET  /transmission-reports/print      several reports in one document
  *   GET  /transmission-reports/export.docx   Word
  *   GET  /transmission-reports/export.xlsx   Excel
  *   GET/PUT/POST /transmission-reports/templates   how the report looks
+ *   GET/POST/PUT/DELETE /transmission-reports/tests   the examinations a report is laid out by
+ *   GET/PUT /transmission-reports/:id/patient   patient details entered by hand
  *
  * PDF is the browser's own print-to-PDF, as everywhere else in SECHLIMS. Word
  * is built from the same HTML by the same builder the document library uses,
  * and Excel is one row per parameter so a batch can be worked on as data.
  *
  * Read-only towards the transmission path. Producing a report changes nothing
- * about the message it describes.
+ * about the message it describes. Patient details entered by hand are kept in
+ * a table of their own, beside the transmission, never in it.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,6 +41,11 @@ import {
 } from '../../shared/constants/labReport.js';
 import { ANALYTE_DICTIONARY } from '../../shared/constants/formIntelligence.js';
 import { FORM_RANGE_SOURCE, rangeKey, seedFormRanges } from '../services/resultFiller/referenceRanges.js';
+import {
+  calculatedChoices, createTest, loadTests, parameterChoices, removeTest, testById, testPayload, updateTest,
+} from '../services/reportTests.js';
+import { describeMissing, detailsPayload, saveKeptDetails } from '../services/reportPatients.js';
+import type { DemographicInput, SpecimenDetails } from '../../shared/constants/patientContext.js';
 
 const F = 'analyser_middleware.reports';
 
@@ -67,6 +76,70 @@ function oneOf<T extends readonly string[]>(value: unknown, allowed: T, fallback
 function day(value: unknown): string | null {
   const raw = String(value ?? '').trim();
   return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null;
+}
+
+/** Who is printing, as the report names them: their name where it is held. */
+function printedBy(req: any): string | null {
+  if (!req.user) return null;
+  try {
+    const row = getDb().prepare('SELECT full_name FROM users WHERE id = ?').get(req.user.id) as any;
+    return String(row?.full_name ?? '').trim() || req.user.username || null;
+  } catch { return req.user.username ?? null; }
+}
+
+/**
+ * What a result page said about the patient and the specimen, as the filler
+ * read it. Trimmed to the fields that matter and to a sane length, because it
+ * comes from a web page and a page can say anything.
+ */
+function pageDetails(body: any): { lis: DemographicInput; specimen: Partial<SpecimenDetails>; manual: DemographicInput | null; confirmedExtremes: string[] } {
+  const take = (source: any, key: string, limit = 60) => {
+    const value = String(source?.[key] ?? '').replace(/\s+/g, ' ').trim();
+    return value ? value.slice(0, limit) : null;
+  };
+  const lis = body?.lis ?? {};
+  const specimen = body?.specimen ?? {};
+  const typed = body?.manual ?? null;
+  return {
+    lis: {
+      patientId: take(lis, 'patientId'), patientName: take(lis, 'patientName', 120),
+      firstName: take(lis, 'firstName'), middleNames: take(lis, 'middleNames'), lastName: take(lis, 'lastName'),
+      sex: take(lis, 'sex'), birthDate: take(lis, 'birthDate'), age: take(lis, 'age'),
+    },
+    specimen: {
+      sampleName: take(specimen, 'sampleName'),
+      collectionDate: take(specimen, 'collectionDate'),
+      collectionTime: take(specimen, 'collectionTime'),
+      collectionLocation: take(specimen, 'collectionLocation'),
+    },
+    manual: typed ? {
+      patientId: take(typed, 'patientId'), patientName: take(typed, 'patientName', 120),
+      sex: take(typed, 'sex'), birthDate: take(typed, 'birthDate'), age: take(typed, 'age'),
+    } : null,
+    confirmedExtremes: Array.isArray(body?.confirmedExtremes)
+      ? body.confirmedExtremes.map((token: unknown) => String(token).slice(0, 80)).slice(0, 20)
+      : [],
+  };
+}
+
+/** The patient as a report will print them, and what is still missing. */
+function patientAnswer(report: NonNullable<ReturnType<typeof collectReport>>) {
+  return {
+    id: report.id,
+    sampleId: report.sampleId,
+    kind: report.kind,
+    patient: report.patient,
+    kept: report.kept,
+    missing: report.patient.missing,
+    missingText: describeMissing(report.patient.missing),
+    // What the transmission itself said, so a person correcting a detail can
+    // see what they are correcting.
+    transmitted: {
+      patientId: report.demographics.patientId, patientName: report.demographics.patientName,
+      sex: report.demographics.sex, birthDate: report.demographics.birthDate, age: report.demographics.age,
+    },
+    pages: report.sections.map(section => ({ testCode: section.testCode, name: section.name, rows: section.rows.length })),
+  };
 }
 
 export function transmissionReportRoutes() {
@@ -224,6 +297,63 @@ export function transmissionReportRoutes() {
   });
 
   /* ======================================================================
+     The examinations
+     ----------------------------------------------------------------------
+     Which parameters make up each examination, in print order, and which
+     calculated parameters are reported with it. Each prints on a page of
+     its own; a parameter no examination claims prints under "Other
+     examinations". Everyone who reads reports may see the register; only
+     those who may change the report's design may change it.
+     ====================================================================== */
+  router.get('/tests', requirePermission(F, 'view'), (_req, res) => {
+    res.json({
+      tests: loadTests(getDb(), { includeInactive: true }),
+      parameters: parameterChoices(),
+      calculated: calculatedChoices(),
+    });
+  });
+
+  router.post('/tests', requirePermission(F, 'edit'), (req, res) => {
+    const db = getDb();
+    const checked = testPayload(req.body, null);
+    if ('error' in checked) return res.status(400).json({ error: checked.error });
+    try {
+      const test = createTest(db, checked.payload, req.user!.id);
+      audit(req, { action: 'create', entity: 'rf_report_tests', entityId: test.id, newValue: checked.payload });
+      res.status(201).json(test);
+    } catch (error) {
+      res.status(409).json({ error: (error as Error).message });
+    }
+  });
+
+  router.put('/tests/:id', numericOnly, requirePermission(F, 'edit'), (req, res) => {
+    const db = getDb();
+    const before = testById(db, Number(req.params.id));
+    if (!before) return res.status(404).json({ error: 'That examination is not on the register.' });
+    const checked = testPayload(req.body, before);
+    if ('error' in checked) return res.status(400).json({ error: checked.error });
+    try {
+      const test = updateTest(db, before.id!, checked.payload, req.user!.id);
+      audit(req, { action: 'update', entity: 'rf_report_tests', entityId: before.id, oldValue: before, newValue: checked.payload });
+      res.json(test);
+    } catch (error) {
+      res.status(409).json({ error: (error as Error).message });
+    }
+  });
+
+  router.delete('/tests/:id', numericOnly, requirePermission(F, 'edit'), (req, res) => {
+    const db = getDb();
+    const before = testById(db, Number(req.params.id));
+    if (!before) return res.status(404).json({ error: 'That examination is not on the register.' });
+    if (before.isBuiltIn) {
+      return res.status(409).json({ error: 'An examination shipped with the system can be switched off but not removed.' });
+    }
+    removeTest(db, before.id!);
+    audit(req, { action: 'delete', entity: 'rf_report_tests', entityId: before.id, oldValue: before });
+    res.json({ ok: true });
+  });
+
+  /* ======================================================================
      Reference ranges
      ----------------------------------------------------------------------
      What a printed result is read against. A range is the laboratory's own
@@ -347,6 +477,43 @@ export function transmissionReportRoutes() {
     res.json({ report, template: loadTemplate(db, text(req.query.template, 40)) });
   });
 
+  /**
+   * Who the report is about, as it will print, and which of the details it is
+   * not printed without are still missing — asked before printing, so the
+   * person can supply them rather than find dashes on the page.
+   */
+  router.get('/:id/patient', numericOnly, requirePermission(F, 'view'), (req, res) => {
+    const report = collectReport(getDb(), Number(req.params.id));
+    if (!report) return res.status(404).json({ error: 'That transmission is not on the record.' });
+    res.json(patientAnswer(report));
+  });
+
+  /**
+   * Keep patient details entered by hand for this transmission.
+   *
+   * The whole set is replaced: a field sent empty is no longer held by hand.
+   * Every later print and fill of this transmission uses what is kept, the
+   * report marks it as entered by hand, and the audit trail records who
+   * entered what and what it replaced.
+   */
+  router.put('/:id/patient', numericOnly, requirePermission(F, 'print'), (req, res) => {
+    const db = getDb();
+    const id = Number(req.params.id);
+    const exists = db.prepare('SELECT id, kind FROM instrument_messages WHERE id = ?').get(id) as any;
+    if (!exists) return res.status(404).json({ error: 'That transmission is not on the record.' });
+    if (exists.kind === 'control') return res.status(409).json({ error: 'A control run has no patient.' });
+    const checked = detailsPayload(req.body);
+    if ('error' in checked) return res.status(400).json({ error: checked.error });
+    const { before, after } = saveKeptDetails(db, id, checked.details, req.user!.id);
+    audit(req, {
+      action: 'update', entity: 'rf_report_patients', entityId: id,
+      oldValue: before ? { ...before, enteredBy: undefined, enteredAt: undefined } : null,
+      newValue: after ? { ...after, enteredBy: undefined, enteredAt: undefined } : null,
+    });
+    const report = collectReport(db, id);
+    res.json(patientAnswer(report!));
+  });
+
   /** The report as a page: the viewer embeds it, and the browser prints it. */
   router.get('/:id/print', numericOnly, requirePermission(F, 'print'), (req, res) => {
     const db = getDb();
@@ -356,10 +523,34 @@ export function transmissionReportRoutes() {
     const html = renderReportDocument([report], template, {
       autoprint: req.query.autoprint === '1',
       toolbar: req.query.toolbar !== '0',
-      printedBy: req.user?.username ?? null,
+      printedBy: printedBy(req),
     });
     audit(req, { action: 'print', entity: 'instrument_messages', entityId: report.id, newValue: { sample: report.sampleId } });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  });
+
+  /**
+   * The same report, printed from the Result Filler.
+   *
+   * The filler sends what the result page says about the patient and the
+   * specimen, because the page is the patient register: its name, age and
+   * collection date belong on the report. Nothing it sends is stored.
+   */
+  router.post('/:id/print', numericOnly, requirePermission(F, 'print'), (req, res) => {
+    const db = getDb();
+    const details = pageDetails(req.body);
+    const report = collectReport(db, Number(req.params.id), details);
+    if (!report) return res.status(404).send('That transmission is not on the record.');
+    const template = loadTemplate(db, text(req.body?.template, 40));
+    const html = renderReportDocument([report], template, { toolbar: false, printedBy: printedBy(req) });
+    audit(req, {
+      action: 'print', entity: 'instrument_messages', entityId: report.id,
+      newValue: { sample: report.sampleId, from: 'result filler', pages: report.sections.length },
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('X-Report-Pages', String(report.sections.length));
+    res.setHeader('X-Report-Paper', template.paper);
     res.send(html);
   });
 
@@ -374,7 +565,7 @@ export function transmissionReportRoutes() {
     audit(req, { action: 'print', entity: 'instrument_messages', newValue: { count: reports.length } });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(renderReportDocument(reports, template, {
-      autoprint: req.query.autoprint === '1', toolbar: req.query.toolbar !== '0', printedBy: req.user?.username ?? null,
+      autoprint: req.query.autoprint === '1', toolbar: req.query.toolbar !== '0', printedBy: printedBy(req),
     }));
   });
 
@@ -387,7 +578,7 @@ export function transmissionReportRoutes() {
     if (!reports.length) return res.status(404).json({ error: 'None of those transmissions is on the record.' });
 
     const template = loadTemplate(db, text(req.query.template, 40));
-    const html = renderReportDocument(reports, template, { toolbar: false });
+    const html = renderReportDocument(reports, template, { toolbar: false, script: false, printedBy: printedBy(req) });
     const filename = reportFilename(reports, 'docx');
     const temporary = path.join(os.tmpdir(), `sechlims-report-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.docx`);
     try {

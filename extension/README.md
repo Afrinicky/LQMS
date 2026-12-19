@@ -49,6 +49,20 @@ Open a result-entry form. The bubble appears in the corner by itself. It shows
 the form it recognised, the identifier it read, and whether SECHLIMS verified
 it. Press **Populate results**, then review and save the form as usual.
 
+### Printing the report
+
+The printer beside the live transmissions button prints the verified result as
+the laboratory report, each examination on a page of its own, over the form and
+without leaving it. It is shown to those who may print reports. The report is
+not printed without the patient's name, identifier, age and sex: where nobody
+holds one of them, the panel asks for it when the button is pressed.
+
+An age or sex entered in the panel, whether asked for, supplied to a
+calculation or corrected on the patient line, is kept with the result and
+recorded in the audit trail. The calculations are worked out again at once,
+and on a form already populated the calculated boxes the panel filled are
+rewritten; a box somebody has typed into is left alone.
+
 ### Many tabs, one sign-in
 
 A laboratory filters the pending list, opens several patients into several
@@ -115,5 +129,6 @@ stored **inactive** until an administrator reviews it.
 | `background.js` | The only part that holds credentials and talks to SECHLIMS |
 | `bubble.js` | The floating bubble, injected on allowed sites |
 | `capture.js` | The capture tool, run on demand from the toolbar |
+| `print.html`, `print.js` | The page that prints a report over the form |
 | `popup.*`, `options.*` | Connection, enrolment and site permissions |
 | `config.js` | The host address, written in when the package is downloaded |

@@ -104,7 +104,7 @@ async function sessionAlive(token) {
   }
 }
 
-async function call(path, { method = 'GET', body, auth = true, retried = false } = {}) {
+async function call(path, { method = 'GET', body, auth = true, retried = false, as = 'json' } = {}) {
   const { host, deviceToken, sessionToken } = await settings();
   if (!host) throw Object.assign(new Error('No SECHLIMS address is set. Open the extension options.'), { code: 'no_host' });
 
@@ -142,7 +142,16 @@ async function call(path, { method = 'GET', body, auth = true, retried = false }
   const issued = response.headers.get('x-sechlims-device-issued');
   if (issued) { try { await save({ deviceToken: issued }); } catch { /* next request issues another */ } }
 
-  const payload = await response.json().catch(() => null);
+  let payload = null;
+  if (as === 'text') {
+    // A printed report comes back as a document, not as data, and a refusal
+    // of one may be plain words rather than JSON.
+    const raw = await response.text().catch(() => '');
+    if (response.ok) return { text: raw, pages: Number(response.headers.get('X-Report-Pages')) || null };
+    try { payload = JSON.parse(raw); } catch { payload = raw.trim() ? { error: raw.trim().slice(0, 300) } : null; }
+  } else {
+    payload = await response.json().catch(() => null);
+  }
   if (response.status === 401) {
     /*
      * The person's session, not the browser's enrolment — but a refusal is not
@@ -153,7 +162,7 @@ async function call(path, { method = 'GET', body, auth = true, retried = false }
      * session has ended, and only a straight answer ends it.
      */
     const alive = await sessionAlive(sessionToken);
-    if (alive === true && !retried) return call(path, { method, body, auth, retried: true });
+    if (alive === true && !retried) return call(path, { method, body, auth, retried: true, as });
     if (alive === null) {
       throw Object.assign(new Error(`SECHLIMS could not be reached at ${host}.`), { code: 'unreachable' });
     }
@@ -428,6 +437,23 @@ chrome.permissions.onAdded.addListener(() => { void registerAndReach(); });
 chrome.permissions.onRemoved.addListener(() => { void registerBubble(); });
 
 /* ============================================================================
+   A report on its way to the printer
+   ----------------------------------------------------------------------------
+   The panel asks for the report and the extension's own print page prints it,
+   over the form, so the person never leaves the patient they are working on.
+   The document waits here between the two under a key nobody else holds, and
+   is handed over once. Only the print page may take it.
+   ========================================================================= */
+const REPORT_HOLD_MS = 60_000;
+const reportsWaiting = new Map();
+
+function forgetOldReports() {
+  for (const [key, held] of reportsWaiting) {
+    if (Date.now() - held.at > REPORT_HOLD_MS) reportsWaiting.delete(key);
+  }
+}
+
+/* ============================================================================
    What the bubble and the popup may ask for
    ========================================================================= */
 const handlers = {
@@ -545,6 +571,47 @@ const handlers = {
 
   async captured(payload) {
     return call('/result-filler/captured', { method: 'POST', body: payload });
+  },
+
+  /** Keep a patient detail typed into the panel with the transmission. */
+  async savePatient(payload) {
+    return call('/result-filler/patient', { method: 'POST', body: payload });
+  },
+
+  /**
+   * The laboratory report for one transmission, ready for the print page.
+   *
+   * The page's own patient and specimen details travel with the request, so
+   * the report says what the form says. The document is held, not returned:
+   * the panel only needs the key to hand to the print page.
+   */
+  async reportHtml(payload) {
+    const id = Number(payload?.messageId);
+    if (!Number.isInteger(id) || id <= 0) throw new Error('No transmission is chosen on this form.');
+    const report = await call(`/transmission-reports/${id}/print`, {
+      method: 'POST',
+      as: 'text',
+      body: {
+        lis: payload?.lis ?? {},
+        specimen: payload?.specimen ?? {},
+        confirmedExtremes: Array.isArray(payload?.confirmedExtremes) ? payload.confirmedExtremes : [],
+      },
+    });
+    forgetOldReports();
+    const key = crypto.randomUUID();
+    reportsWaiting.set(key, { html: report.text, at: Date.now() });
+    return { key, pages: report.pages };
+  },
+
+  async takeReport(payload, sender) {
+    if (!String(sender?.url || '').startsWith(chrome.runtime.getURL('print.html'))) {
+      throw new Error('Only the print page may take a report.');
+    }
+    const key = String(payload?.key || '');
+    const held = reportsWaiting.get(key);
+    reportsWaiting.delete(key);
+    if (!held || Date.now() - held.at > REPORT_HOLD_MS) throw new Error('The report is no longer waiting. Press Print again.');
+    return { html: held.html };
   },
 
   /*
@@ -687,10 +754,10 @@ const handlers = {
   },
 };
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const handler = handlers[message?.type];
   if (!handler) { sendResponse({ ok: false, error: `Unknown request: ${message?.type}` }); return false; }
-  handler(message.payload || message || {})
+  handler(message.payload || message || {}, sender)
     .then(data => sendResponse({ ok: true, data }))
     .catch(error => sendResponse({
       ok: false,

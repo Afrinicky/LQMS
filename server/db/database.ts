@@ -9155,6 +9155,49 @@ CREATE INDEX IF NOT EXISTS idx_rf_ranges_key ON rf_reference_ranges(analyte_key,
     if (!cols.has('withdrawn')) database.exec('ALTER TABLE rf_aliases ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0');
   }
 
+  database.exec(`
+-- The examinations a printed report is laid out by: which parameters make up
+-- each one, in print order, and which calculated parameters are reported with
+-- it. Each examination prints on a page of its own. Shipped with starting
+-- definitions the laboratory reviews; a shipped one can be changed or switched
+-- off but not removed.
+CREATE TABLE IF NOT EXISTS rf_report_tests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  test_code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  specimen TEXT,
+  method TEXT,
+  members TEXT NOT NULL DEFAULT '[]',      -- JSON array of parameter names, in print order
+  calculated TEXT NOT NULL DEFAULT '[]',   -- JSON array of calculated parameter names
+  sort_order INTEGER NOT NULL DEFAULT 100,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  is_builtin INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT
+);
+
+-- Patient details a person entered by hand for one transmission, because the
+-- patient register, the page and the analyser did not supply them, or supplied
+-- them wrongly. Kept with the result, so every later print and fill uses them,
+-- and each report marks them as entered by hand. Only what was typed is kept:
+-- details read from elsewhere are never copied here.
+CREATE TABLE IF NOT EXISTS rf_report_patients (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instrument_message_id INTEGER NOT NULL UNIQUE REFERENCES instrument_messages(id),
+  patient_id TEXT,
+  patient_name TEXT,
+  sex TEXT,                               -- M | F
+  birth_date TEXT,                        -- yyyy-mm-dd
+  age TEXT,                               -- as stated: '45 years', '11 months'
+  entered_by INTEGER REFERENCES users(id),
+  entered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT
+);
+`);
+
   migratePrimaryRoles(database);
   migrateUnitMembership(database);
 

@@ -73,6 +73,28 @@ console.log('----------------------------------------------------');
     /catch \(error\) \{[\s\S]{0,200}standBy\(\)/.test(tail));
 }
 
+console.log('\nThe print button beside the live transmissions');
+console.log('----------------------------------------------');
+{
+  const bubble = fs.readFileSync(path.join(EXT, 'bubble.js'), 'utf8');
+  const header = bubble.match(/<div class="hd">[\s\S]*?<\/div>/)?.[0] ?? '';
+  check('the header carries a print button immediately before the live button',
+    /<button class="print[^"]*"[^>]*>\$\{PRINT\}<\/button>\s*<button class="live"/.test(header));
+  check('and it stays hidden until the host says this person may print', /<button class="print hidden"/.test(header)
+    && /verdict\?\.mayPrint/.test(bubble));
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
+  check('the print page may be opened inside a form',
+    (manifest.web_accessible_resources ?? []).some(entry => (entry.resources ?? []).includes('print.html')));
+  const printer = fs.readFileSync(path.join(EXT, 'print.js'), 'utf8');
+  const background = fs.readFileSync(path.join(EXT, 'background.js'), 'utf8');
+  check('only the print page may take a report from the worker',
+    /startsWith\(chrome\.runtime\.getURL\('print\.html'\)\)/.test(background));
+  check('and it answers the panel with the key it was given', /postMessage\(\{ sechlimsPrint: state, key/.test(printer));
+  const report = fs.readFileSync(path.join(EXT, '..', 'server', 'services', 'labReport.ts'), 'utf8');
+  check('it keeps each page to one sheet by the same rule as the report',
+    /Math\.max\(0\.62/.test(printer) && /Math\.max\(0\.62/.test(report));
+}
+
 /* ==========================================================================
    In a real browser, against a host that never answers
    ======================================================================= */
