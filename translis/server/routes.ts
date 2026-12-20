@@ -29,6 +29,9 @@ import { ADMIN_PROFILE, MODE_BLURB, MODE_LABEL, PRODUCT, PRODUCT_LONG, STAFF_PRO
 import { createFirstAdministrator, seedTransLis, setupComplete } from './seed.js';
 import { getSettings, purgeDue, purgeExpired, saveSettings } from './settings.js';
 import { listenHost, listenPort, reachabilityNote, reachableAddresses } from './network.js';
+import {
+  cancelReading, clearLeftoverReadings, copyAccounts, localSechlims, readBackup, readLocal, receiveBackup, shownReading,
+} from './sechlimsAccounts.js';
 
 /** Only an administrator configures this installation. */
 const admin = requirePermission('settings', 'edit');
@@ -417,6 +420,49 @@ export function translisRoutes() {
     } catch (e) {
       res.status(400).json({ error: e instanceof Error ? e.message : 'That signature was not kept.' });
     }
+  });
+
+  /* ------------------------------------------------- accounts from SECHLIMS */
+
+  /**
+   * SECHLIMS's accounts, read and then copied. SECHLIMS is only ever read;
+   * sechlimsAccounts.ts says how, and who is copied as what.
+   */
+  clearLeftoverReadings();
+
+  router.get('/sechlims', admin, (_req, res) => {
+    res.json({ local: localSechlims() });
+  });
+
+  /** Read SECHLIMS on this computer, or the SECHLIMS backup the request carries. */
+  router.post('/sechlims/read', admin, receiveBackup, async (req, res) => {
+    const upload = req.file;
+    try {
+      const reading = upload
+        ? await readBackup(upload.path, upload.originalname, req.user!.id)
+        : req.body?.source === 'local' ? await readLocal(req.user!.id) : null;
+      if (!reading) return res.status(400).json({ error: 'Choose a SECHLIMS backup, or read SECHLIMS on this computer.' });
+      res.json(shownReading(reading));
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : 'SECHLIMS could not be read.' });
+    } finally {
+      if (upload) fs.rmSync(upload.path, { force: true });
+    }
+  });
+
+  router.post('/sechlims/copy', admin, (req, res) => {
+    try {
+      const result = copyAccounts(req, req.body?.reading);
+      if (!result) return res.status(410).json({ error: 'That reading has expired. Read SECHLIMS again.' });
+      res.json(result);
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : 'The accounts were not copied.' });
+    }
+  });
+
+  router.delete('/sechlims/read/:token', admin, (req, res) => {
+    cancelReading(req.params.token, req.user!.id);
+    res.json({ ok: true });
   });
 
   /* ------------------------------------------------------- my own signature */

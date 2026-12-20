@@ -6,6 +6,7 @@ import { useAuth } from '../../../src/hooks/useAuth';
 import { PageHeader } from '../../../src/components/ui';
 import { Notice } from '../../../src/components/ui/Feedback';
 import { useInstallation, type ModeOption } from '../useInstallation';
+import SechlimsAccounts from './SechlimsAccounts';
 
 /**
  * Settings.
@@ -210,6 +211,8 @@ function Accounts() {
           onClick={() => void create()}>Add the account</button>
       </div>
     </div>
+
+    <SechlimsAccounts onCopied={load} />
   </>;
 }
 
