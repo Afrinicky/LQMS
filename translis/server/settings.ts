@@ -120,6 +120,25 @@ export function purgeExpired(db: Database.Database, days?: number): PurgeResult 
   });
   tx(stale);
 
+  /*
+   * What was kept beside a result goes with it: the patient details and
+   * comments a person entered for the report, and the analyser's graphs.
+   * Asked of every message past the cut-off rather than of this batch, so
+   * anything kept beside a message emptied earlier goes too. Who authorised a
+   * report, and when, is accounting and stays.
+   */
+  for (const table of ['rf_report_patients', 'rf_report_comments', 'instrument_message_graphics']) {
+    try {
+      db.prepare(`DELETE FROM ${table}
+          WHERE instrument_message_id IN (SELECT id FROM instrument_messages WHERE received_at < ?)`).run(cutoff);
+    } catch { /* a database from before the table existed */ }
+  }
+  // A printed report's QR code stops opening anything once the result is gone.
+  try {
+    db.prepare(`DELETE FROM qr_codes WHERE entity_type = 'lab_report'
+        AND entity_id IN (SELECT CAST(id AS TEXT) FROM instrument_messages WHERE received_at < ?)`).run(cutoff);
+  } catch { /* a database from before the table existed */ }
+
   // The middleware's own canonical copy goes the same way, and so does the
   // rendered payload each delivery sent. `payload_hash` survives both, which
   // is what lets a laboratory still prove WHAT was sent to a destination on a

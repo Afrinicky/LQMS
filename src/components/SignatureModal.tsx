@@ -6,16 +6,19 @@ import { api, API_BASE, getToken, errorText } from '../services/api';
  * "My signature" — upload a signature once; the Host then applies it to every
  * electronic signing (approvals, acknowledgements, forms) in place of drawing
  * one each time. Shared by desktop and mobile via the same /signatures/me API.
+ *
+ * TransLis keeps a signature on the account rather than on a staff record, so
+ * it names its own endpoint; it answers in the same shape.
  */
-async function fetchSignatureUrl(): Promise<string | null> {
+async function fetchSignatureUrl(endpoint: string): Promise<string | null> {
   try {
-    const res = await fetch(`${API_BASE}/signatures/me/image`, { headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {} });
+    const res = await fetch(`${API_BASE}${endpoint}/image`, { headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {} });
     if (!res.ok) return null;
     return URL.createObjectURL(await res.blob());
   } catch { return null; }
 }
 
-export function SignatureModal({ onClose }: { onClose: () => void }) {
+export function SignatureModal({ onClose, endpoint = '/signatures/me' }: { onClose: () => void; endpoint?: string }) {
   const [hasSignature, setHasSignature] = useState<boolean | null>(null);
   const [staffLinked, setStaffLinked] = useState(true);
   const [imgUrl, setImgUrl] = useState<string | null>(null);
@@ -25,8 +28,8 @@ export function SignatureModal({ onClose }: { onClose: () => void }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   function refresh() {
-    api<{ hasSignature: boolean; staffLinked?: boolean }>('/signatures/me')
-      .then(r => { setHasSignature(r.hasSignature); setStaffLinked(r.staffLinked !== false); if (r.hasSignature) fetchSignatureUrl().then(setImgUrl); else setImgUrl(null); })
+    api<{ hasSignature: boolean; staffLinked?: boolean }>(endpoint)
+      .then(r => { setHasSignature(r.hasSignature); setStaffLinked(r.staffLinked !== false); if (r.hasSignature) fetchSignatureUrl(endpoint).then(setImgUrl); else setImgUrl(null); })
       .catch(e => setError(errorText(e)));
   }
   useEffect(refresh, []);
@@ -38,7 +41,7 @@ export function SignatureModal({ onClose }: { onClose: () => void }) {
     try {
       const fd = new FormData();
       fd.append('file', file);
-      await api('/signatures/me', { method: 'POST', body: fd });
+      await api(endpoint, { method: 'POST', body: fd });
       setNotice('Signature saved. It will be applied to everything you sign.');
       refresh();
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }

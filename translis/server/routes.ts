@@ -5,12 +5,21 @@
  * result reports are SECHLIMS's own routers, mounted unchanged. What is here
  * is only what this product has that SECHLIMS does not: a first-run setup, two
  * kinds of account rather than twenty profiles, the choice of where the
- * software is standing, and the retention policy.
+ * software is standing, and the retention policy. An account also holds the
+ * designation and signature its reports are authorised with, which SECHLIMS
+ * keeps on a staff record.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
+import multer from 'multer';
 import type { RequestHandler } from 'express';
-import { getDb } from '../../server/db/database.js';
+import { getDb, uploadRoot } from '../../server/db/database.js';
+import { safeStoredFilename } from '../../server/utils/safeFilename.js';
+import { resolvePermission } from '../../server/services/permissionResolver.js';
+import { fileDataUri } from '../../server/services/signatureService.js';
+import { AUTHORISE_ACTION } from '../../server/services/reportRelease.js';
 import { getBridge } from '../../server/services/instrumentBridge/index.js';
 import { requireAuth } from '../../server/middleware/auth.js';
 import { requirePermission } from '../../server/middleware/permissions.js';
@@ -29,6 +38,76 @@ function checkPassword(password: unknown): string {
   const value = String(password ?? '');
   if (value.length < 8) throw new Error('A password must be at least 8 characters.');
   return value;
+}
+
+/** The feature whose approve right authorises a report. */
+const REPORTS = 'analyser_middleware.reports';
+
+/** A signature image, kept with the uploads as SECHLIMS keeps one. */
+const signatureUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, uploadRoot),
+    filename: (_req, file, cb) => cb(null, safeStoredFilename(file.originalname)),
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
+
+/**
+ * An account's designation and signature.
+ *
+ * SECHLIMS keeps both on a person's staff record. TransLis has no staff
+ * register, so an account holds them itself, in rf_report_signers, and the
+ * report signing that both products share reads them from there.
+ */
+function signerOf(userId: number): { designation: string | null; signatureFileId: number | null } {
+  const row = getDb().prepare('SELECT designation, signature_file_id FROM rf_report_signers WHERE user_id = ?')
+    .get(userId) as { designation?: string | null; signature_file_id?: number | null } | undefined;
+  return { designation: row?.designation ?? null, signatureFileId: row?.signature_file_id ?? null };
+}
+
+function saveSigner(userId: number, change: { designation?: string | null; signatureFileId?: number }, by: number): void {
+  const held = signerOf(userId);
+  const designation = change.designation !== undefined ? change.designation : held.designation;
+  const signatureFileId = change.signatureFileId ?? held.signatureFileId;
+  getDb().prepare(`INSERT INTO rf_report_signers (user_id, designation, signature_file_id, updated_by, updated_at)
+      VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(user_id) DO UPDATE SET designation = excluded.designation,
+        signature_file_id = excluded.signature_file_id, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+    .run(userId, designation, signatureFileId, by);
+}
+
+/** A designation as it will print: one line, of a sane length. */
+function checkDesignation(value: unknown): string | null {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return text ? text.slice(0, 80) : null;
+}
+
+/** Whether an account may authorise reports, decided for that account. */
+function setMayAuthorise(userId: number, allowed: boolean): void {
+  const db = getDb();
+  const permission = db.prepare('SELECT id FROM permissions WHERE module_key = ? AND action = ?')
+    .get(REPORTS, AUTHORISE_ACTION) as { id: number } | undefined;
+  if (!permission) throw new Error('This installation has no right to authorise reports yet. Restart it, then try again.');
+  db.prepare(`INSERT OR REPLACE INTO user_permission_overrides (user_id, permission_id, allowed, source, reason)
+      VALUES (?, ?, ?, 'Manual override', ?)`)
+    .run(userId, permission.id, allowed ? 1 : 0, allowed ? 'May authorise reports' : 'May not authorise reports');
+}
+
+/**
+ * Keep the signature image a request carried, as a file of this installation.
+ * Refused, and the upload removed, when it is not an image.
+ */
+function keepSignatureFile(req: any): number {
+  const file = req.file as Express.Multer.File | undefined;
+  if (!file) throw new Error('Choose an image of the signature.');
+  if (!/^image\//.test(file.mimetype)) {
+    try { fs.unlinkSync(file.path); } catch { /* already gone */ }
+    throw new Error('The signature must be an image.');
+  }
+  const created = getDb().prepare(
+    'INSERT INTO files (original_name, stored_name, mime_type, size_bytes, storage_area, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(file.originalname, path.basename(file.path), file.mimetype, file.size, 'uploads', req.user!.id);
+  return Number(created.lastInsertRowid);
 }
 
 function checkUsername(username: unknown): string {
@@ -212,11 +291,19 @@ export function translisRoutes() {
   router.get('/accounts', admin, (_req, res) => {
     const rows = getDb().prepare(
       `SELECT u.id, u.username, u.full_name fullName, u.is_active isActive, u.created_at createdAt,
-              r.name profile, r.is_administrator isAdministrator
+              r.name profile, r.is_administrator isAdministrator,
+              a.designation, CASE WHEN a.signature_file_id IS NULL THEN 0 ELSE 1 END hasSignature
          FROM users u JOIN roles r ON r.id = u.role_id
+         LEFT JOIN rf_report_signers a ON a.user_id = u.id
         ORDER BY r.is_administrator DESC, u.username`,
-    ).all();
-    res.json({ accounts: rows, profiles: [ADMIN_PROFILE, STAFF_PROFILE] });
+    ).all() as Array<{ id: number }>;
+    res.json({
+      accounts: rows.map(row => ({
+        ...row,
+        mayAuthorise: resolvePermission(row.id, REPORTS, AUTHORISE_ACTION).allowed,
+      })),
+      profiles: [ADMIN_PROFILE, STAFF_PROFILE],
+    });
   });
 
   router.post('/accounts', admin, (req, res) => {
@@ -232,14 +319,22 @@ export function translisRoutes() {
         return res.status(409).json({ error: 'That username is taken.' });
       }
       const role = db.prepare('SELECT id FROM roles WHERE name = ?').get(profile) as { id: number };
-      const created = db.prepare(
-        'INSERT INTO users (username, password_hash, full_name, role_id, is_active) VALUES (?, ?, ?, ?, 1)',
-      ).run(username, bcrypt.hashSync(password, 10), fullName, role.id);
+      const designation = checkDesignation(req.body?.designation);
+      const mayAuthorise = typeof req.body?.mayAuthorise === 'boolean' ? req.body.mayAuthorise as boolean : null;
+      const id = db.transaction(() => {
+        const created = db.prepare(
+          'INSERT INTO users (username, password_hash, full_name, role_id, is_active) VALUES (?, ?, ?, ?, 1)',
+        ).run(username, bcrypt.hashSync(password, 10), fullName, role.id);
+        const userId = Number(created.lastInsertRowid);
+        if (designation) saveSigner(userId, { designation }, req.user!.id);
+        if (mayAuthorise !== null) setMayAuthorise(userId, mayAuthorise);
+        return userId;
+      })();
       audit(req, {
-        action: 'create', entity: 'translis_account', entityId: Number(created.lastInsertRowid),
-        newValue: { username, fullName, profile },
+        action: 'create', entity: 'translis_account', entityId: id,
+        newValue: { username, fullName, profile, designation, mayAuthorise },
       });
-      res.json({ id: Number(created.lastInsertRowid), username, fullName, profile });
+      res.json({ id, username, fullName, profile });
     } catch (e) {
       res.status(400).json({ error: e instanceof Error ? e.message : 'That account was not created.' });
     }
@@ -277,14 +372,81 @@ export function translisRoutes() {
         db.prepare('UPDATE users SET is_active = ? WHERE id = ?').run(active, id);
         if (!active) db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(id);
       }
+      const heldDesignation = signerOf(id).designation;
+      const heldAuthorise = resolvePermission(id, REPORTS, AUTHORISE_ACTION).allowed;
+      if (req.body?.designation !== undefined) saveSigner(id, { designation: checkDesignation(req.body.designation) }, req.user!.id);
+      if (typeof req.body?.mayAuthorise === 'boolean') setMayAuthorise(id, req.body.mayAuthorise);
       audit(req, {
         action: 'edit', entity: 'translis_account', entityId: id,
-        oldValue: { username: user.username, profile: user.profile, isActive: user.is_active },
-        newValue: { profile: req.body?.profile ?? user.profile, isActive: req.body?.isActive ?? user.is_active },
+        oldValue: {
+          username: user.username, profile: user.profile, isActive: user.is_active,
+          designation: heldDesignation, mayAuthorise: heldAuthorise,
+        },
+        newValue: {
+          profile: req.body?.profile ?? user.profile, isActive: req.body?.isActive ?? user.is_active,
+          designation: req.body?.designation !== undefined ? checkDesignation(req.body.designation) : heldDesignation,
+          mayAuthorise: typeof req.body?.mayAuthorise === 'boolean' ? req.body.mayAuthorise : heldAuthorise,
+        },
       });
       res.json({ ok: true });
     } catch (e) {
       res.status(400).json({ error: e instanceof Error ? e.message : 'That change was not accepted.' });
+    }
+  });
+
+  /** An account's signature, as an image an administrator can check. */
+  router.get('/accounts/:id/signature', admin, (req, res) => {
+    const id = Number(req.params.id);
+    if (!getDb().prepare('SELECT id FROM users WHERE id = ?').get(id)) return res.status(404).json({ error: 'No such account.' });
+    res.json({ image: fileDataUri(signerOf(id).signatureFileId) });
+  });
+
+  /** Keep a signature for an account, uploaded by an administrator for its holder. */
+  router.post('/accounts/:id/signature', admin, signatureUpload.single('file'), (req, res) => {
+    const id = Number(req.params.id);
+    const account = getDb().prepare('SELECT id, full_name FROM users WHERE id = ?').get(id) as { id: number; full_name: string } | undefined;
+    if (!account) {
+      if (req.file) { try { fs.unlinkSync(req.file.path); } catch { /* already gone */ } }
+      return res.status(404).json({ error: 'No such account.' });
+    }
+    try {
+      const fileId = keepSignatureFile(req);
+      saveSigner(id, { signatureFileId: fileId }, req.user!.id);
+      audit(req, { action: 'set_signature', entity: 'translis_account', entityId: id, newValue: { signatureFileId: fileId } });
+      res.status(201).json({ ok: true });
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : 'That signature was not kept.' });
+    }
+  });
+
+  /* ------------------------------------------------------- my own signature */
+
+  /**
+   * The signature of the person signed in, which every report they authorise
+   * carries. The shape matches SECHLIMS's own, so one dialog serves both.
+   */
+  router.get('/me/signature', requireAuth, (req, res) => {
+    const held = signerOf(req.user!.id);
+    res.json({ hasSignature: held.signatureFileId != null, fileId: held.signatureFileId, staffLinked: true });
+  });
+
+  router.get('/me/signature/image', requireAuth, (req, res) => {
+    const image = fileDataUri(signerOf(req.user!.id).signatureFileId);
+    const match = image?.match(/^data:([^;]+);base64,(.*)$/);
+    if (!match) return res.status(404).json({ error: 'No signature on file' });
+    res.setHeader('Content-Type', match[1]);
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    res.end(Buffer.from(match[2], 'base64'));
+  });
+
+  router.post('/me/signature', requireAuth, signatureUpload.single('file'), (req, res) => {
+    try {
+      const fileId = keepSignatureFile(req);
+      saveSigner(req.user!.id, { signatureFileId: fileId }, req.user!.id);
+      audit(req, { action: 'set_signature', entity: 'translis_account', entityId: req.user!.id, newValue: { signatureFileId: fileId } });
+      res.status(201).json({ ok: true, fileId });
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : 'That signature was not kept.' });
     }
   });
 

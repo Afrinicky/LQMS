@@ -21,9 +21,9 @@
  *
  *   A CALCULATED VALUE SAYS SO. Where the laboratory chose to report a
  *   calculated parameter with an examination, it is worked out by the same
- *   engine the Result Filler uses, marked as calculated on the page, and the
- *   equation is named beneath the table. A calculation that could not be made
- *   is listed with the reason rather than left out.
+ *   engine the Result Filler uses and marked as calculated beneath its name.
+ *   A calculation that could not be made is listed with the reason rather
+ *   than left out.
  *
  *   NOTHING IS INVENTED. A detail no source supplied prints as a dash, and a
  *   detail a person entered by hand is marked as entered by hand.
@@ -58,6 +58,9 @@ import {
   KNOWN_GRAPHICS, MESSAGE_GROUP_LABELS, messageGroup, messageText, messageWasRaised,
   readingKind, type MessageGroup,
 } from '../../shared/constants/analyserFlags.js';
+import { graphPictures, graphsFor } from './instrumentBridge/graphics.js';
+import { currentRelease, reportComments, signedPage, type ReportComment, type ReportRelease } from './reportRelease.js';
+import { toSVG } from 'bwip-js/node';
 
 type DB = any;
 
@@ -93,7 +96,25 @@ export interface ReportParameter {
 /** One line of a printed table: a measured parameter, or a calculated one. */
 export interface ReportRow extends ReportParameter {
   calculated: boolean;
+  /** The method the laboratory set for this parameter under Tests. */
+  method: string | null;
 }
+
+/** One of the analyser's graphs: a scattergram or a distribution curve. */
+export interface ReportGraph {
+  /** The channel as the analyser names it: SCAT_WDF, DIST_RBC. */
+  code: string;
+  /** As printed above the frame: WDF, RBC. */
+  label: string;
+  /** The picture, as a data URI; null where none has arrived, and the frame is printed empty. */
+  image: string | null;
+}
+
+/** Where a detail of the request came from. */
+export type DetailSource = 'manual' | 'page' | 'analyser' | null;
+
+/** Where a detail of the patient came from: as for the request, or worked out from another. */
+export type PatientSource = 'manual' | 'page' | 'analyser' | 'derived';
 
 /** One examination, as one page. */
 export interface ReportSection {
@@ -102,7 +123,7 @@ export interface ReportSection {
   specimen: string | null;
   method: string | null;
   rows: ReportRow[];
-  /** The equations behind the calculated rows, named beneath the table. */
+  /** The equations behind the calculated rows. Kept with the data; the page marks the row Calculated. */
   equations: Array<{ name: string; source: string }>;
   /** Calculated parameters chosen for this examination that could not be worked out, and why. */
   withheld: Array<{ name: string; reason: string }>;
@@ -111,6 +132,16 @@ export interface ReportSection {
   /** Where one examination needs more than one page: which part this is. */
   part: number;
   parts: number;
+  /** Whether this examination prints the analyser's graphs, as set under Tests. */
+  graphs: boolean;
+  /** The examination's interpretation, as set under Tests. */
+  interpretation: string | null;
+  /** The graph frames printed beside the results on this page. */
+  frames: ReportGraph[];
+  /** The analyser's interpretive messages that belong on this page. */
+  findings: Array<{ group: MessageGroup; label: string; text: string }>;
+  /** What the analyser said about the sample in its own words, where it belongs on this page. */
+  spoken: string[];
 }
 
 /** The patient as the report prints them, with where each detail came from. */
@@ -124,6 +155,8 @@ export interface ReportPatient {
   birthDate: string | null;
   /** Details a person entered by hand. */
   byHand: PatientDetail[];
+  /** Where each detail printed came from. An age worked out from the date of birth is 'derived'. */
+  sources: Partial<Record<PatientDetail, PatientSource>>;
   enteredBy: string | null;
   enteredAt: string | null;
   /** Details the report is not printed without, that nobody has supplied. */
@@ -151,8 +184,18 @@ export interface ReportData {
   patient: ReportPatient;
   /** Hand-entered details kept with this transmission, where there are any. */
   kept: KeptDetails | null;
-  /** The specimen, as far as it is known. */
-  specimen: { collectedAt: string | null; location: string | null; sampleName: string | null };
+  /**
+   * The specimen and the request, as far as they are known, and where each
+   * detail came from: entered by hand, read off the result page, or sent by
+   * the analyser.
+   */
+  specimen: {
+    collectedAt: string | null;
+    sampleName: string | null;
+    ward: string | null;
+    doctor: string | null;
+    sources: { collectedAt: DetailSource; ward: DetailSource; doctor: DetailSource };
+  };
   /** The measured parameters, as transmitted. */
   parameters: ReportParameter[];
   /** What was worked out from them, whether or not an examination reports it. */
@@ -167,13 +210,21 @@ export interface ReportData {
    * though they were: see shared/constants/analyserFlags.ts.
    */
   findings: Array<{ group: MessageGroup; label: string; text: string }>;
-  /** Scattergram and histogram channels this transmission named. */
-  graphics: Array<{ code: string; label: string; image: string | null }>;
+  /** Every graph this transmission named, with its picture where one has arrived. */
+  graphics: ReportGraph[];
+  /** Whether this transmission's graphs are kept: its analyser's link keeps them. */
+  graphsKept: boolean;
+  /** The comment written on each examination, by test code. */
+  comments: Record<string, ReportComment>;
+  /** The authorisation the report carries, where somebody has authorised it. */
+  release: ReportRelease | null;
+  /** The address the QR code opens. Set by whoever prints the report. */
+  link: string | null;
 }
 
 const ROW_SQL = `SELECT m.id, m.sample_id, m.lot_number, m.kind, m.received_at, m.instrument_run_at,
-      m.instrument_name, m.parsed_values, m.raw_message, m.peer,
-      l.name AS link_name, l.profile_key, l.analyte_map,
+      m.instrument_name, m.parsed_values, m.raw_message, m.peer, m.link_id,
+      l.name AS link_name, l.profile_key, l.analyte_map, l.graphs_enabled,
       e.name AS equipment_name, s.name AS section_name,
       x.id AS mw_id, x.status AS mw_status
     FROM instrument_messages m
@@ -297,6 +348,20 @@ function imageFrom(value: unknown): string | null {
 }
 
 /**
+ * A graph's name as it is printed above its frame: the channel without the
+ * kind of graph it is, which the frame itself shows. SCAT_WDF prints as WDF,
+ * DIST_RBC as RBC — as the analyser's own printout labels them.
+ */
+function graphLabel(code: unknown, analyte?: unknown): string {
+  const raw = String(code ?? '').trim() || String(analyte ?? '').trim();
+  const short = raw.replace(/^(scattergram|histogram|scat|dist)[\s_-]*/i, '').replace(/_/g, ' ').trim();
+  return short || messageText(code, analyte);
+}
+
+/** The channel a graph is filed under, whatever the spacing or case it arrived in. */
+const channelKey = (code: unknown): string => String(code ?? '').trim().toUpperCase().replace(/\s+/g, '');
+
+/**
  * When the sample was drawn, as the result page states it.
  *
  * Pages write dd-mm-yyyy, and a bare 27-11-2026 parses as nothing at all.
@@ -342,6 +407,8 @@ export interface CollectOptions {
   lis?: DemographicInput | null;
   /** The specimen, as the result page records it. */
   specimen?: Partial<SpecimenDetails> | null;
+  /** The requesting clinician, as the result page names them. */
+  requestedBy?: string | null;
   /** Patient details typed for this print and not yet kept. */
   manual?: DemographicInput | null;
   /** Extreme readings a person has looked at and agreed to calculate from. */
@@ -353,18 +420,53 @@ export interface CollectOptions {
 /** Most rows one page carries before an examination continues on another. */
 const ROWS_PER_PAGE = 34;
 
-export function collectReport(db: DB, id: number, options: CollectOptions = {}): ReportData | null {
+export function collectReport(db: DB, id: number, given: CollectOptions = {}): ReportData | null {
   const row = db.prepare(`${ROW_SQL} WHERE m.id = ?`).get(id) as any;
   if (!row) return null;
+
+  /*
+   * An authorised report prints as it was signed. What the result page said
+   * at that moment is kept with the authorisation and stands in for whatever
+   * a later print supplies, so a copy printed away from the LHIMS page names
+   * the same patient and the same specimen as the one that was signed.
+   */
+  const signed = signedPage(db, Number(row.id));
+  const options: CollectOptions = signed
+    ? {
+      ...given, lis: signed.lis, specimen: signed.specimen, requestedBy: signed.requestedBy,
+      manual: null, confirmedExtremes: signed.confirmedExtremes,
+    }
+    : given;
 
   // Named, so a record written against a whole file still reads back the
   // patient this report is about and no other.
   const demographics = demographicsOf(row.raw_message, row.instrument_run_at ?? row.received_at, row.sample_id);
   const kept = keptDetails(db, Number(row.id));
-  const specimen = {
-    collectedAt: collectedAt(options.specimen?.collectionDate, options.specimen?.collectionTime),
-    location: String(options.specimen?.collectionLocation ?? '').trim() || demographics.ward || null,
+  /*
+   * Each detail of the request from the first source that has it. What a
+   * person entered by hand comes first, because entering it is a statement
+   * that the other sources are wrong or silent; then the result page; then
+   * whatever the analyser was told.
+   */
+  const first = (...candidates: Array<[unknown, DetailSource]>): [string | null, DetailSource] => {
+    for (const [value, source] of candidates) {
+      const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+      if (text) return [text, source];
+    }
+    return [null, null];
+  };
+  const [ward, wardFrom] = first(
+    [kept?.ward, 'manual'], [options.specimen?.collectionLocation, 'page'], [demographics.ward, 'analyser']);
+  const [doctor, doctorFrom] = first(
+    [kept?.doctor, 'manual'], [options.requestedBy, 'page'], [demographics.doctor, 'analyser']);
+  const [drawn, drawnFrom] = first(
+    [kept?.collectedAt, 'manual'], [collectedAt(options.specimen?.collectionDate, options.specimen?.collectionTime), 'page']);
+  const specimen: ReportData['specimen'] = {
+    collectedAt: drawn,
     sampleName: String(options.specimen?.sampleName ?? '').trim() || null,
+    ward,
+    doctor,
+    sources: { collectedAt: drawnFrom, ward: wardFrom, doctor: doctorFrom },
   };
   // The age and every range belong to the day the sample was drawn, where that
   // is known, and otherwise to the day it was run.
@@ -400,15 +502,11 @@ export function collectReport(db: DB, id: number, options: CollectOptions = {}):
       continue;
     }
     if (kind === 'graphic') {
-      /*
-       * The channel is recorded whether or not a picture came with it. An
-       * analyser that is not configured to transmit graphics still names them,
-       * and the report leaves the space out rather than printing an empty
-       * frame — but the name is what tells a laboratory the channel exists.
-       */
+      // The channel is recorded whether or not a picture came with it: the
+      // name alone is what reserves the graph's frame on the page.
       graphics.push({
         code: reading.code,
-        label: messageText(reading.code, reading.analyte),
+        label: graphLabel(reading.code, reading.analyte),
         image: imageFrom(reading.value),
       });
       continue;
@@ -509,6 +607,35 @@ export function collectReport(db: DB, id: number, options: CollectOptions = {}):
 
   const sections = sectionsOf(parameters, outcome, options.tests ?? loadTests(db), judge);
 
+  /*
+   * The graphs. A local analyser's graphs are kept where its link keeps them;
+   * a transmission relayed from another site carries the graphs that site
+   * kept, or none. Every channel the analyser named gets a frame, with its
+   * picture where the picture has arrived.
+   */
+  const keptGraphs = graphsFor(db, Number(row.id));
+  const graphsKept = row.link_id != null ? Number(row.graphs_enabled ?? 0) === 1 : keptGraphs.length > 0;
+  const pictures = graphPictures(db, Number(row.id));
+  const channels = new Map<string, ReportGraph>();
+  for (const graphic of graphics) {
+    const key = channelKey(graphic.code);
+    if (key && !channels.has(key)) channels.set(key, { ...graphic, image: pictures.get(graphic.code) ?? pictures.get(key) ?? graphic.image });
+  }
+  for (const graph of keptGraphs) {
+    const key = channelKey(graph.channel);
+    if (!key || channels.has(key)) continue;
+    channels.set(key, { code: graph.channel, label: graphLabel(graph.channel), image: pictures.get(graph.channel) ?? null });
+  }
+  // In the order the analyser's own printout draws them.
+  const rank = (code: string) => {
+    const at = KNOWN_GRAPHICS.indexOf(channelKey(code));
+    return at < 0 ? KNOWN_GRAPHICS.length : at;
+  };
+  const allGraphs = [...channels.values()].sort((a, b) => rank(a.code) - rank(b.code));
+  if (graphsKept) placeGraphs(sections, allGraphs);
+  const spoken = interpretiveMessages(demographics, row.raw_message);
+  placeMessages(sections, findings, spoken);
+
   let deliveries: ReportData['deliveries'] = [];
   if (row.mw_id) {
     try {
@@ -522,6 +649,11 @@ export function collectReport(db: DB, id: number, options: CollectOptions = {}):
   const byHand = (['patientName', 'patientId', 'sex', 'age', 'birthDate'] as PatientDetail[])
     .filter(field => merged.sources[field] === 'manual'
       || (field === 'age' && merged.sources.age === 'derived' && merged.sources.birthDate === 'manual'));
+  const patientSources: ReportPatient['sources'] = {};
+  for (const field of ['patientName', 'patientId', 'sex', 'age', 'birthDate'] as PatientDetail[]) {
+    const from = merged.sources[field];
+    if (from) patientSources[field] = from === 'lis' ? 'page' : from;
+  }
 
   return {
     id: Number(row.id),
@@ -545,6 +677,7 @@ export function collectReport(db: DB, id: number, options: CollectOptions = {}):
       age: merged.ageDetail?.label ?? (merged.age === null ? null : `${merged.age} years`),
       birthDate: merged.birthDate,
       byHand,
+      sources: patientSources,
       enteredBy: byHand.length ? kept?.enteredBy ?? null : null,
       enteredAt: byHand.length ? kept?.enteredAt ?? null : null,
       missing: row.kind === 'control' ? [] : missingDetails(merged),
@@ -557,10 +690,60 @@ export function collectReport(db: DB, id: number, options: CollectOptions = {}):
       analyte: result.analyte, value: result.value, unit: result.unit, formulaKey: result.formulaKey,
     })),
     sections,
-    instrumentMessages: interpretiveMessages(demographics, row.raw_message),
+    instrumentMessages: spoken,
     findings,
-    graphics,
+    graphics: allGraphs,
+    graphsKept,
+    comments: reportComments(db, Number(row.id)),
+    release: currentRelease(db, Number(row.id)),
+    link: null,
   };
+}
+
+/*
+ * Which page a graph or a message belongs on.
+ *
+ * A graph is printed beside the parameter it pictures: the white-cell
+ * scattergrams beside the white count, the red-cell curve beside the red
+ * count. On a full blood count that is one page; a laboratory that reports the
+ * differential as an examination of its own gets its scattergrams there. A
+ * message goes the same way, and anything with no parameter of its own goes on
+ * the white-cell page, or the first.
+ */
+const GRAPH_ANCHORS: Array<[RegExp, string[]]> = [
+  [/^(WDF|WNR|WPC|WBC)/, ['WBC']],
+  [/^RET/, ['RET#', 'RET%', 'RBC']],
+  [/^RBC/, ['RBC', 'HGB']],
+  [/^PLT/, ['PLT']],
+];
+const DEFAULT_ANCHORS = ['WBC', 'RBC', 'HGB', 'PLT'];
+
+/** The first page of the examination that holds one of these parameters, among those allowed. */
+function pageFor(sections: ReportSection[], anchors: string[], allowed: (section: ReportSection) => boolean): ReportSection | null {
+  const eligible = sections.filter(section => section.part === 1 && allowed(section));
+  if (!eligible.length) return null;
+  for (const anchor of anchors) {
+    const key = parameterKey(anchor);
+    if (!key) continue;
+    const holder = eligible.find(section => sections.some(other => other.testCode === section.testCode
+      && other.rows.some(row => parameterKey(row.analyte, row.code) === key)));
+    if (holder) return holder;
+  }
+  return eligible[0];
+}
+
+function placeGraphs(sections: ReportSection[], graphs: ReportGraph[]): void {
+  for (const graph of graphs) {
+    const label = graph.label.toUpperCase().replace(/\s+/g, '');
+    const anchors = GRAPH_ANCHORS.find(([pattern]) => pattern.test(label))?.[1] ?? DEFAULT_ANCHORS;
+    pageFor(sections, anchors, section => section.graphs && !section.other)?.frames.push(graph);
+  }
+}
+
+function placeMessages(sections: ReportSection[], findings: ReportData['findings'], spoken: string[]): void {
+  const anchors: Record<MessageGroup, string[]> = { wbc: ['WBC'], rbc: ['RBC', 'HGB'], plt: ['PLT'], other: ['WBC'] };
+  for (const finding of findings) pageFor(sections, anchors[finding.group] ?? ['WBC'], () => true)?.findings.push(finding);
+  if (spoken.length) pageFor(sections, ['WBC'], () => true)?.spoken.push(...spoken);
 }
 
 /** The first sentence of an equation's source: what it is, without the commentary. */
@@ -589,7 +772,12 @@ function sectionsOf(
   const sections: ReportSection[] = [];
 
   for (const group of groups) {
-    const rows: ReportRow[] = group.items.map(parameter => ({ ...parameter, calculated: false }));
+    const methods = new Map(Object.entries(group.test?.memberMethods ?? {})
+      .map(([name, method]) => [parameterKey(name), String(method ?? '').trim()] as const)
+      .filter(([key, method]) => key && method));
+    const rows: ReportRow[] = group.items.map(parameter => ({
+      ...parameter, calculated: false, method: methods.get(parameterKey(parameter.analyte, parameter.code)) ?? null,
+    }));
     const equations: ReportSection['equations'] = [];
     const withheld: ReportSection['withheld'] = [];
 
@@ -609,6 +797,7 @@ function sectionsOf(
           unit: result.unit,
           analyserFlag: null,
           calculated: true,
+          method: methods.get(key) ?? null,
           ...judge([result.analyte, ...(result.aliases ?? [])], result.value, null),
         });
         const source = equationName(result.source);
@@ -639,6 +828,8 @@ function sectionsOf(
       specimen: group.test?.specimen?.trim() || null,
       method: group.test?.method?.trim() || null,
       other: !group.test,
+      graphs: Boolean(group.test?.graphs),
+      interpretation: String(group.test?.interpretation ?? '').trim() || null,
     };
     const parts = Math.max(1, Math.ceil(rows.length / ROWS_PER_PAGE));
     for (let part = 0; part < parts; part += 1) {
@@ -650,6 +841,9 @@ function sectionsOf(
         withheld: part === parts - 1 ? withheld : [],
         part: part + 1,
         parts,
+        frames: [],
+        findings: [],
+        spoken: [],
       });
     }
   }
@@ -659,6 +853,7 @@ function sectionsOf(
     sections.push({
       testCode: OTHER_EXAMINATIONS.testCode, name: OTHER_EXAMINATIONS.name, specimen: null, method: null,
       rows: [], equations: [], withheld: [], other: true, part: 1, parts: 1,
+      graphs: false, interpretation: null, frames: [], findings: [], spoken: [],
     });
   }
   return sections;
@@ -685,6 +880,8 @@ export function loadTemplate(db: DB, code?: string | null): ReportTemplate {
   const columns = (() => {
     try { return JSON.parse(row.columns ?? '') as ReportColumn[]; } catch { return DEFAULT_TEMPLATE.columns; }
   })();
+  // A switch a database written before it existed does not hold reads as its default.
+  const on = (value: unknown, fallback: boolean) => (value == null ? fallback : Number(value) === 1);
 
   return {
     id: Number(row.id),
@@ -708,11 +905,18 @@ export function loadTemplate(db: DB, code?: string | null): ReportTemplate {
     showLogo: Number(row.show_logo) === 1,
     showFlagLegend: Number(row.show_flag_legend) === 1,
     showInstrumentMessages: Number(row.show_instrument_messages) === 1,
-    showScattergrams: Number(row.show_scattergrams) === 1,
     showSignature: Number(row.show_signature) === 1,
     signatureLine: row.signature_line || DEFAULT_TEMPLATE.signatureLine,
     showDeliveryState: Number(row.show_delivery_state) === 1,
     showRangePopulation: Number(row.show_range_population) === 1,
+    showBarcode: on(row.show_barcode, DEFAULT_TEMPLATE.showBarcode),
+    showQr: on(row.show_qr, DEFAULT_TEMPLATE.showQr),
+    showCrestWatermark: on(row.show_crest_watermark, DEFAULT_TEMPLATE.showCrestWatermark),
+    showMethods: on(row.show_methods, DEFAULT_TEMPLATE.showMethods),
+    showInterpretation: on(row.show_interpretation, DEFAULT_TEMPLATE.showInterpretation),
+    showComment: on(row.show_comment, DEFAULT_TEMPLATE.showComment),
+    showEndOfReport: on(row.show_end_of_report, DEFAULT_TEMPLATE.showEndOfReport),
+    showProvenance: on(row.show_provenance, DEFAULT_TEMPLATE.showProvenance),
     watermark: row.watermark ?? '',
     disclaimer: row.disclaimer ?? '',
     isDefault: Number(row.is_default) === 1,
@@ -781,81 +985,130 @@ interface PageContext {
   pages: number;
   issued: string;
   printedBy: string | null;
-  /** The first page of this transmission carries the analyser's messages and pictures. */
-  first: boolean;
 }
 
-function headerBlock(data: ReportData, section: ReportSection, template: ReportTemplate, context: PageContext): string {
+/**
+ * A barcode or a QR code, drawn here as a picture.
+ *
+ * Drawn on the host rather than fetched, because a laboratory host that never
+ * sees the internet still prints both. Anything the symbology cannot carry —
+ * a sample number with characters Code 128 has no code for — prints no code at
+ * all rather than a wrong one.
+ */
+function codePicture(kind: 'code128' | 'qrcode', text: string): string | null {
+  try {
+    const svg = kind === 'code128'
+      ? toSVG({ bcid: 'code128', text, height: 9, scale: 2, includetext: false })
+      : toSVG({ bcid: 'qrcode', text });
+    return `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+  } catch { return null; }
+}
+
+/** The contact line, one item to a line: telephone, e-mail, web address. */
+function contactLines(contact: string): string[] {
+  return String(contact ?? '').split(/\s*(?:\||·|•|;|\n)\s*/).map(part => part.trim()).filter(Boolean).slice(0, 4);
+}
+
+function headerBlock(template: ReportTemplate): string {
+  const crest = template.showLogo && template.logoDataUri
+    ? `<div class="crest"><img src="${esc(template.logoDataUri)}" alt="" /></div>` : '';
+
+  if (template.headerStyle === 'letterhead') {
+    const titles = [
+      template.facility && `<div class="fac">${esc(template.facility)}</div>`,
+      template.organisation && `<div class="org">${esc(template.organisation)}</div>`,
+      template.addressLine && `<div class="addr">${esc(template.addressLine)}</div>`,
+    ].filter(Boolean).join('');
+    const contacts = contactLines(template.contactLine).map(line => `<div>${esc(line)}</div>`).join('');
+    return `<header class="head letterhead${crest ? '' : ' no-crest'}">
+  ${crest}
+  <div class="titles">${titles}</div>
+  ${contacts ? `<div class="contact">${contacts}</div>` : ''}
+</header>`;
+  }
+
   const lines = [
     template.organisation && `<div class="org">${esc(template.organisation)}</div>`,
     template.facility && `<div class="fac">${esc(template.facility)}</div>`,
     template.addressLine && `<div class="addr">${esc(template.addressLine)}</div>`,
     template.contactLine && `<div class="addr">${esc(template.contactLine)}</div>`,
   ].filter(Boolean).join('\n');
-
-  const crest = template.showLogo && template.logoDataUri
-    ? `<img src="${esc(template.logoDataUri)}" alt="" />` : '';
-
-  return `<header class="head ${esc(template.headerStyle)}">
-  <div class="crest">${crest}</div>
+  return `<header class="head ${esc(template.headerStyle)}${crest ? '' : ' no-crest'}">
+  ${template.headerStyle === 'minimal' ? '' : crest}
   <div class="titles">${lines}</div>
-  <dl class="meta">
-    <div><dt>Report No.</dt><dd>${esc(reportNumber(data, section))}</dd></div>
-    <div><dt>Page</dt><dd>${context.page} of ${context.pages}</dd></div>
-  </dl>
-</header>
-<div class="titlebar">
-  <div class="doctitle">${esc(titleOf(data, template))}</div>
-  <h1 class="exam">${esc(section.name)}${section.parts > 1 ? ` <span>(part ${section.part} of ${section.parts})</span>` : ''}</h1>
-</div>`;
+</header>`;
 }
 
+/** A detail a person entered by hand is marked so, wherever it is printed. */
 function valueCell(value: string | null | undefined, byHand: boolean): string {
   return `${show(value)}${byHand && String(value ?? '').trim() ? '<em class="byhand">by hand</em>' : ''}`;
 }
 
-function identityBlock(data: ReportData): string {
-  const p = data.patient;
-  const hand = (field: PatientDetail) => p.byHand.includes(field);
-  const cell = (label: string, value: string) => `<div><span>${esc(label)}</span><strong>${value}</strong></div>`;
+/**
+ * Who the result belongs to, what was asked for and when.
+ *
+ * The patient on the left, as large as the page allows, because the name is
+ * what a reader checks first. Then the request — the sample number, with its
+ * barcode, the ward and the requesting clinician — then the dates, and at the
+ * far right the QR code that opens this report on a laboratory screen.
+ */
+function identityBlock(data: ReportData, section: ReportSection, template: ReportTemplate, context: PageContext): string {
+  const line = (label: string, value: string) => `<div class="kv"><span>${esc(label)}</span><strong>${value}</strong></div>`;
+  const reported = line('Reported', show(context.issued));
+  const number = line('Report No.', esc(reportNumber(data, section)));
 
   if (data.kind === 'control') {
-    return `<section class="identity" aria-label="Control">
-  ${cell('Control', show(data.sampleId))}
-  ${cell('Control lot', show(data.lotNumber))}
-  ${cell('Run', show(minute(data.runAt ?? data.receivedAt)))}
+    return `<section class="identity control" aria-label="Control">
+  <div class="col who"><div class="name">${show(data.sampleId)}</div>${line('Control lot', show(data.lotNumber))}</div>
+  <div class="col">${line('Run', show(minute(data.runAt ?? data.receivedAt)))}${reported}${number}</div>
 </section>`;
   }
 
-  const enteredLine = p.byHand.length
-    ? `<p class="entered">Details marked by hand were entered by ${esc(p.enteredBy ?? 'a member of staff')}`
-      + `${p.enteredAt ? ` on ${esc(minute(p.enteredAt))}` : ''}.</p>`
-    : '';
+  const p = data.patient;
+  const hand = (field: PatientDetail) => p.byHand.includes(field);
+  const ageSex = [p.age, p.sex].filter(value => String(value ?? '').trim());
+  const ageSexHand = hand('age') || hand('sex');
 
-  return `<section class="identity" aria-label="Patient">
-  ${cell(PATIENT_DETAIL_LABELS.patientName, valueCell(p.patientName, hand('patientName')))}
-  ${cell(PATIENT_DETAIL_LABELS.patientId, valueCell(p.patientId, hand('patientId')))}
-  ${cell('Sample No.', show(data.sampleId))}
-  ${cell(PATIENT_DETAIL_LABELS.sex, valueCell(p.sex, hand('sex')))}
-  ${cell(PATIENT_DETAIL_LABELS.age, valueCell(p.age, hand('age')))}
-  ${cell(PATIENT_DETAIL_LABELS.birthDate, valueCell(p.birthDate, hand('birthDate')))}
-  ${cell('Requested by', show(data.demographics.doctor))}
-  ${cell('Location', show(data.specimen.location))}
-</section>${enteredLine}`;
+  const sample = String(data.sampleId ?? '').trim();
+  const barcode = template.showBarcode && sample ? codePicture('code128', sample) : null;
+  const qr = template.showQr && data.link ? codePicture('qrcode', data.link) : null;
+
+  return `<section class="identity${qr ? ' has-qr' : ''}" aria-label="Patient and request">
+  <div class="col who">
+    <div class="name">${valueCell(p.patientName, hand('patientName'))}</div>
+    <div class="agesex">${ageSex.length ? `${ageSex.map(esc).join(' · ')}${ageSexHand ? '<em class="byhand">by hand</em>' : ''}` : dash}</div>
+    ${line(PATIENT_DETAIL_LABELS.patientId, valueCell(p.patientId, hand('patientId')))}
+    ${p.birthDate ? line(PATIENT_DETAIL_LABELS.birthDate, valueCell(p.birthDate, hand('birthDate'))) : ''}
+  </div>
+  <div class="col request">
+    ${barcode ? `<div class="barcode"><img src="${barcode}" alt="" /></div>` : ''}
+    ${line('Sample No.', show(sample))}
+    ${line('Ward', show(data.specimen.ward))}
+    ${line('Requested by', show(data.specimen.doctor))}
+  </div>
+  <div class="col dates">
+    ${line('Collected', show(minute(data.specimen.collectedAt)))}
+    ${line('Analysed', show(minute(data.runAt ?? data.receivedAt)))}
+    ${reported}
+    ${number}
+  </div>
+  ${qr ? `<div class="qr"><img src="${qr}" alt="" /></div>` : ''}
+</section>`;
 }
 
-function specimenBlock(data: ReportData, section: ReportSection, context: PageContext): string {
-  const cell = (label: string, value: string) => `<div><span>${esc(label)}</span><strong>${value}</strong></div>`;
+/** The examination, and what it was measured on and how. */
+function titleBlock(data: ReportData, section: ReportSection): string {
   const analyser = data.instrumentName ?? data.equipmentName ?? data.linkName ?? '';
   const specimen = section.specimen ?? data.specimen.sampleName;
-  return `<section class="specimen" aria-label="Specimen">
-  ${cell('Specimen', show(specimen))}
-  ${cell('Collected', show(minute(data.specimen.collectedAt)))}
-  ${cell('Analysed', show(minute(data.runAt ?? data.receivedAt)))}
-  ${cell('Analyser', show(analyser))}
-  ${section.method ? cell('Method', show(section.method)) : ''}
-  ${cell('Issued', show(context.issued))}
-</section>`;
+  const facts = [
+    specimen && `<span><b>Specimen</b> ${esc(specimen)}</span>`,
+    section.method && `<span><b>Method</b> ${esc(section.method)}</span>`,
+    analyser && `<span><b>Analyser</b> ${esc(analyser)}</span>`,
+  ].filter(Boolean).join('');
+  return `<div class="titlebar">
+  <h1 class="exam">${esc(section.name)}${section.parts > 1 ? ` <span>(part ${section.part} of ${section.parts})</span>` : ''}</h1>
+  ${facts ? `<div class="facts">${facts}</div>` : ''}
+</div>`;
 }
 
 function referenceCell(parameter: ReportParameter, template: ReportTemplate): string {
@@ -880,28 +1133,26 @@ function parameterTable(data: ReportData, section: ReportSection, template: Repo
     const tone = meaning === 'none' ? '' : ` t-${meaning}`;
     const cell = (column: ReportColumn): string => {
       /*
-       * One name per row.
-       *
-       * This printed the mapped name and the analyser's mnemonic side by side
-       * — "Haemoglobin HGB", "Neutrophils % NEUT%" — which reads as two
-       * parameters sharing a line. A laboratory report names a parameter the
-       * way the bench and the clinician both already say it, which is the
-       * abbreviation, so that is what is printed and the long name is dropped.
-       * A calculated parameter has no mnemonic and is printed by its name.
+       * One name per row, the abbreviation the bench and the clinician both
+       * use. Beneath it, small: how it was measured, where the laboratory set
+       * a method, and that it was calculated, where it was — a calculated
+       * value always says so.
        */
       if (column === 'parameter') {
+        const beneath = [
+          row.calculated ? 'Calculated' : '',
+          template.showMethods && row.method ? row.method : '',
+        ].filter(Boolean).join(' · ');
         return `<td class="c-parameter">${esc(row.calculated ? row.analyte : (row.code || row.analyte))}`
-          + `${row.calculated ? '<em class="calc">calculated</em>' : ''}</td>`;
+          + `${beneath ? `<span class="sub">${esc(beneath)}</span>` : ''}</td>`;
       }
       if (column === 'result') return `<td class="c-result${tone}">${show(row.value)}</td>`;
       // The flag follows the range printed beside it, so a reader can check
-      // one against the other and always find them agreeing. "N" is not
-      // shouted: a column of bold marks on an unremarkable count is how a
-      // reader stops seeing the one that matters.
+      // one against the other and always find them agreeing.
       if (column === 'flag') return `<td class="c-flag${tone || ' t-none'}">${row.flag ? esc(row.flag) : ''}</td>`;
       if (column === 'unit') return `<td class="c-unit">${row.unit ? esc(row.unit) : ''}</td>`;
       if (column === 'reference') return `<td class="c-reference">${referenceCell(row, template)}</td>`;
-      return `<td class="c-method">${esc(row.calculated ? 'Calculated' : (data.instrumentName ?? data.equipmentName ?? ''))}</td>`;
+      return `<td class="c-method">${esc(row.calculated ? 'Calculated' : (row.method ?? data.instrumentName ?? data.equipmentName ?? ''))}</td>`;
     };
     return `<tr${row.calculated ? ' class="is-calculated"' : ''}>${columns.map(cell).join('')}</tr>`;
   }).join('\n');
@@ -909,7 +1160,7 @@ function parameterTable(data: ReportData, section: ReportSection, template: Repo
   return `<table class="results"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
-/** Beneath the table: what a flag means, what was calculated and how, and what could not be. */
+/** Beneath the table: what each flag printed means, and what could not be calculated. */
 function notesBlock(section: ReportSection, template: ReportTemplate): string {
   const lines: string[] = [];
 
@@ -918,78 +1169,99 @@ function notesBlock(section: ReportSection, template: ReportTemplate): string {
     for (const row of section.rows) {
       if (!row.flag) continue;
       const meaning = flagMeaning(row.flag);
-      if (meaning === 'none') continue;
       used.set(row.flag, meaning === 'high' ? 'Above the reference range'
         : meaning === 'low' ? 'Below the reference range'
-        : meaning === 'critical' ? 'Critical' : 'Outside the reference range');
+        : meaning === 'critical' ? 'Critical'
+        : meaning === 'none' ? 'Within the reference range' : 'Outside the reference range');
     }
     if (used.size) {
-      lines.push(`<p class="legend">${Array.from(used.entries()).map(([flag, meaning]) => `<span><b>${esc(flag)}</b> ${esc(meaning)}</span>`).join('')}</p>`);
+      // Always in the same order, whichever flag happens to come first.
+      const rank = (flag: string) => ['high', 'low', 'critical', 'abnormal', 'none'].indexOf(flagMeaning(flag));
+      const ordered = Array.from(used.entries()).sort((a, b) => rank(a[0]) - rank(b[0]));
+      lines.push(`<p class="legend">${ordered.map(([flag, meaning]) => `<span><b>${esc(flag)}</b> ${esc(meaning)}</span>`).join('')}</p>`);
     }
   }
 
-  if (section.equations.length) {
-    lines.push(`<p class="calcnote"><b>Calculated</b> parameters were worked out from the measured results above, `
-      + `not measured by the analyser. ${section.equations.map(eq => `${esc(eq.name)}: ${esc(eq.source)}`).join(' ')}</p>`);
-  }
   if (section.withheld.length) {
-    lines.push(`<p class="calcnote">${section.withheld.map(item => `<b>${esc(item.name)}</b> not reported. ${esc(item.reason)}`).join(' ')}</p>`);
+    lines.push(`<p class="withheld">${section.withheld.map(item => `<span><b>${esc(item.name)}</b> not reported. ${esc(item.reason)}</span>`).join(' ')}</p>`);
   }
-  return lines.length ? `<section class="notes">${lines.join('')}</section>` : '';
+  return lines.length ? `<div class="notes">${lines.join('')}</div>` : '';
+}
+
+/**
+ * The analyser's graphs, beside the results they picture.
+ *
+ * One frame for every graph the analyser named, labelled as its own printout
+ * labels it. A picture that has not arrived leaves its frame empty rather than
+ * closing the gap, so the page reads the same whether or not it came.
+ */
+function graphsBlock(section: ReportSection): string {
+  if (!section.frames.length) return '';
+  const wide = section.frames.length > 6;
+  return `<div class="graphs${wide ? ' three' : ''}">${section.frames.map(graph => `<figure>
+  <figcaption>${esc(graph.label)}</figcaption>
+  ${graph.image ? `<img src="${esc(graph.image)}" alt="${esc(graph.label)}" />` : ''}
+</figure>`).join('')}</div>`;
 }
 
 /**
  * What the analyser suspected, laid out the way its own printout lays it out.
  *
- * These are interpretive messages, not results: the analyser is saying what it
- * thinks about the sample. They used to be printed as parameters, in a table
- * headed RESULT with a reference range column beside them, which turned
- * "Iron_Deficiency?" into something that looked measured. Here they are
- * sentences, grouped by the part of the count they concern, with no numbers
- * pretending to be concentrations.
+ * These are interpretive messages, not results, so they are sentences grouped
+ * by the part of the count they concern, with no numbers beside them.
  */
-function findingsBlock(data: ReportData, template: ReportTemplate): string {
+function findingsBlock(section: ReportSection, template: ReportTemplate): string {
   if (!template.showInstrumentMessages) return '';
   const groups: MessageGroup[] = ['wbc', 'rbc', 'plt', 'other'];
   const blocks = groups.map(group => {
-    const lines = data.findings.filter(finding => finding.group === group);
+    const lines = section.findings.filter(finding => finding.group === group);
     if (!lines.length) return '';
     return `<div class="ipm"><h5>${esc(MESSAGE_GROUP_LABELS[group])} IP message</h5>`
       + `<ul>${lines.map(line => `<li>${esc(line.text)}</li>`).join('')}</ul></div>`;
   }).filter(Boolean);
-
-  // Whatever the analyser said about the sample in words of its own, which is
-  // read out of the transmission text rather than from a coded channel.
-  const spoken = data.instrumentMessages.length
-    ? `<div class="ipm"><h5>Analyser messages</h5><ul>${data.instrumentMessages.map(line => `<li>${esc(line)}</li>`).join('')}</ul></div>`
+  const spoken = section.spoken.length
+    ? `<div class="ipm"><h5>Analyser messages</h5><ul>${section.spoken.map(line => `<li>${esc(line)}</li>`).join('')}</ul></div>`
     : '';
   if (!blocks.length && !spoken) return '';
-  return `<section class="messages"><div class="ipm-row">${blocks.join('')}${spoken}</div></section>`;
+  return `<section class="messages">${blocks.join('')}${spoken}</section>`;
+}
+
+/** The interpretation set for the examination, and the comment written on this report. */
+function remarksBlock(data: ReportData, section: ReportSection, template: ReportTemplate): string {
+  // Printed once, beneath the last of the examination's results.
+  if (section.part !== section.parts) return '';
+  const blocks: string[] = [];
+  if (template.showInterpretation && section.interpretation) {
+    blocks.push(`<div class="remark"><h4>Interpretation</h4><p>${esc(section.interpretation)}</p></div>`);
+  }
+  const comment = data.comments[section.testCode];
+  if (template.showComment && comment) {
+    blocks.push(`<div class="remark"><h4>Comment</h4><p>${esc(comment.text)}</p></div>`);
+  }
+  return blocks.length ? `<section class="remarks">${blocks.join('')}</section>` : '';
 }
 
 /**
- * The scattergrams and histograms, where the analyser sent them.
+ * Who released the report.
  *
- * The channel names arrive whether or not the pictures do, so a report that
- * printed a frame per channel would print a row of empty boxes on every
- * transmission from an analyser not configured to send graphics. Only a
- * channel that actually carried an image is drawn.
+ * Signed, it carries the signature applied when the report was authorised,
+ * with the name, designation and moment of authorisation. Unsigned, it says
+ * plainly that it is not authorised, and leaves the space.
  */
-function graphicsBlock(data: ReportData, template: ReportTemplate): string {
-  if (!template.showScattergrams) return '';
-  const drawn = data.graphics.filter(graphic => graphic.image);
-  if (!drawn.length) return '';
-  return `<section class="graphics"><h4>Scattergrams and distributions</h4>
-  <div class="graphic-grid">${drawn.map(graphic => `<figure><img src="${esc(graphic.image ?? '')}" alt="${esc(graphic.label)}" /><figcaption>${esc(graphic.label)}</figcaption></figure>`).join('')}</div>
-</section>`;
-}
-
-function signatureBlock(template: ReportTemplate): string {
-  if (!template.showSignature) return '';
-  return `<section class="sign">
-  <div><span class="rule"></span><em>${esc(template.signatureLine || 'Authorised by')}</em></div>
-  <div><span class="rule"></span><em>Date</em></div>
-</section>`;
+function signatureBlock(data: ReportData, template: ReportTemplate): string {
+  if (!template.showSignature || data.kind === 'control') return '';
+  const release = data.release;
+  const caption = `<div class="sig-caption">${esc(template.signatureLine || 'Authorised by')}</div>`;
+  if (!release) {
+    return `<section class="sign"><div class="sig unsigned">${caption}<div class="sig-space"></div>
+  <div class="sig-name">Not authorised</div></div></section>`;
+  }
+  return `<section class="sign"><div class="sig">${caption}
+  <div class="sig-space">${release.signature ? `<img src="${esc(release.signature)}" alt="" />` : ''}</div>
+  <div class="sig-name">${esc(release.signerName)}</div>
+  ${release.designation ? `<div class="sig-role">${esc(release.designation)}</div>` : ''}
+  <div class="sig-when">Authorised ${esc(minute(release.signedAt))}</div>
+</div></section>`;
 }
 
 function footerBlock(data: ReportData, template: ReportTemplate, context: PageContext): string {
@@ -1001,14 +1273,12 @@ function footerBlock(data: ReportData, template: ReportTemplate, context: PageCo
   const delivery = template.showDeliveryState && data.deliveries.length
     ? `<div class="delivery">${data.deliveries.map(d => `${esc(d.destination)}: ${esc(d.state)}${d.at ? ` (${esc(minute(d.at))})` : ''}`).join(' · ')}</div>`
     : '';
-  const last = context.page === context.pages;
-  return `${last ? '<p class="end">End of report</p>' : ''}
-<footer class="foot">
+  return `<footer class="foot">
   <div class="foot-row">
     <span>${template.footerText ? esc(template.footerText) : ''}</span>
     <span class="pageno">Page ${context.page} of ${context.pages}</span>
   </div>
-  <div class="provenance"><span>${printed}</span><span>${received}</span></div>
+  ${template.showProvenance ? `<div class="provenance"><span>${printed}</span><span>${received}</span></div>` : ''}
   ${delivery}
 </footer>`;
 }
@@ -1019,19 +1289,31 @@ const DENSE_ROWS = 20;
 /** One examination, as one complete page. */
 function renderSheet(data: ReportData, section: ReportSection, template: ReportTemplate, context: PageContext): string {
   const dense = template.density === 'compact' || section.rows.length > DENSE_ROWS;
-  return `<article class="sheet${dense ? ' dense' : ''}">
+  const last = context.page === context.pages;
+  const crestMark = template.showCrestWatermark && template.logoDataUri
+    ? `<div class="crestmark"><img src="${esc(template.logoDataUri)}" alt="" /></div>` : '';
+  const graphs = graphsBlock(section);
+  return `<article class="sheet${dense ? ' dense' : ''} style-${esc(template.headerStyle)}">
   <div class="page" data-fit-mm="${pageBox(template).contentMm}">
+  ${crestMark}
   ${template.watermark ? `<div class="watermark">${esc(template.watermark)}</div>` : ''}
-  ${headerBlock(data, section, template, context)}
-  ${identityBlock(data)}
-  ${specimenBlock(data, section, context)}
-  ${parameterTable(data, section, template)}
-  ${notesBlock(section, template)}
-  ${context.first ? findingsBlock(data, template) : ''}
-  ${context.first ? graphicsBlock(data, template) : ''}
+  ${headerBlock(template)}
+  <div class="doctitle">${esc(titleOf(data, template))}</div>
+  ${identityBlock(data, section, template, context)}
+  ${titleBlock(data, section)}
+  <div class="results-area${graphs ? ' with-graphs' : ''}">
+    <div class="table-col">
+      ${parameterTable(data, section, template)}
+      ${notesBlock(section, template)}
+    </div>
+    ${graphs}
+  </div>
+  ${findingsBlock(section, template)}
+  ${remarksBlock(data, section, template)}
   ${template.disclaimer ? `<p class="disclaimer">${esc(template.disclaimer)}</p>` : ''}
   <div class="grow"></div>
-  ${signatureBlock(template)}
+  ${last && template.showEndOfReport ? '<p class="end"><span>End of report</span></p>' : ''}
+  ${signatureBlock(data, template)}
   ${footerBlock(data, template, context)}
   </div>
 </article>`;
@@ -1042,7 +1324,7 @@ export function renderReportPage(data: ReportData, template: ReportTemplate, opt
   const issued = options.issued ?? nowStamp();
   const pages = data.sections.length;
   return data.sections.map((section, index) => renderSheet(data, section, template, {
-    page: index + 1, pages, issued, printedBy: options.printedBy ?? null, first: index === 0,
+    page: index + 1, pages, issued, printedBy: options.printedBy ?? null,
   })).join('\n');
 }
 
@@ -1068,7 +1350,7 @@ function styles(template: ReportTemplate): string {
 * { box-sizing: border-box; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body { margin: 0; padding: 0; background: #e9edf3; color: ${template.textColour};
-  font-family: ${fontStack(template.font)}; font-size: 11px; line-height: 1.4; }
+  font-family: ${fontStack(template.font)}; font-size: 10.5px; line-height: 1.4; }
 .toolbar { background: #eef3fb; border-bottom: 1px solid #c9d8ef; padding: 9px 14px; display: flex; gap: 12px; align-items: center; font-size: 12px; font-family: Arial, sans-serif; }
 .toolbar button { font: inherit; padding: 6px 16px; border: 1px solid ${accent}; background: ${accent}; color: #fff; border-radius: 4px; cursor: pointer; }
 .toolbar span { color: #44506a; }
@@ -1077,110 +1359,156 @@ body { margin: 0; padding: 0; background: #e9edf3; color: ${template.textColour}
 .sheet { position: relative; background: #fff; width: ${box.widthMm}mm; min-height: ${box.heightMm}mm;
   margin: 14px auto; padding: ${margin}mm; box-shadow: 0 2px 14px rgba(16, 28, 54, 0.14); overflow: hidden; }
 .page { position: relative; display: flex; flex-direction: column; min-height: ${box.contentMm}mm; }
-.page > .grow { flex: 1 1 auto; min-height: 8px; }
-.watermark { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+.page > .grow { flex: 1 1 auto; min-height: 6px; }
+.page > * { position: relative; }
+.watermark { position: absolute !important; inset: 0; display: flex; align-items: center; justify-content: center;
   font-size: 68px; font-weight: 700; color: ${accent}; opacity: 0.07; transform: rotate(-26deg);
-  letter-spacing: 0.08em; pointer-events: none; }
+  letter-spacing: 0.08em; pointer-events: none; z-index: 0; }
+.crestmark { position: absolute !important; left: 0; right: 0; top: 36%; display: flex; justify-content: center;
+  pointer-events: none; z-index: 0; }
+.crestmark img { width: 92mm; max-height: 92mm; object-fit: contain; opacity: 0.055; }
 
-/* The letterhead, with the report number and page on the right of every page. */
-.head { display: grid; grid-template-columns: 66px minmax(0, 1fr) 138px; align-items: center; gap: 12px;
+/* The letterhead. */
+.head { display: grid; grid-template-columns: 66px minmax(0, 1fr) 66px; align-items: center; gap: 12px;
   padding-bottom: 8px; border-bottom: 2px solid ${accent}; }
-.head .crest { grid-column: 1; }
-.head .titles { grid-column: 2; text-align: center; }
-.head .meta { grid-column: 3; }
 .head .crest img { max-width: 64px; max-height: 64px; object-fit: contain; display: block; }
-.head.left .titles { text-align: left; }
-.head.minimal { grid-template-columns: minmax(0, 1fr) 138px; border-bottom-width: 1px; }
-.head.minimal .crest { display: none; }
-.head.minimal .titles { grid-column: 1; text-align: left; }
-.head.minimal .meta { grid-column: 2; }
-.head .org { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: ${accent}; }
+.head .titles { grid-column: 2; text-align: center; }
+.head.no-crest { grid-template-columns: minmax(0, 1fr); }
+.head.no-crest .titles { grid-column: 1; }
+.head .org { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: ${accent}; }
 .head .fac { font-size: 15px; font-weight: 700; line-height: 1.25; }
 .head .addr { font-size: 9.5px; color: #4b5563; }
-.head.banded { border-bottom: 0; }
+.head.centred .titles { font-family: "Times New Roman", Times, Georgia, serif; }
+.head.centred .fac, .head.centred .org { text-transform: uppercase; letter-spacing: 0.04em; }
+.head.left { grid-template-columns: 66px minmax(0, 1fr); }
+.head.left .titles, .head.left.no-crest .titles { text-align: left; }
+.head.banded { border-bottom: 0; grid-template-columns: 66px minmax(0, 1fr); }
 .head.banded .titles { background: ${accent}; color: #fff; padding: 8px 12px; border-radius: 4px; }
 .head.banded .org, .head.banded .fac, .head.banded .addr { color: #fff; }
-.meta { margin: 0; font-size: 9.5px; display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
-.meta > div { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid #e5e7eb; padding-bottom: 2px; }
-.meta dt { color: #6b7280; }
-.meta dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.head.minimal { grid-template-columns: minmax(0, 1fr); border-bottom-width: 1px; }
+.head.minimal .titles { grid-column: 1; text-align: left; }
 
-.titlebar { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 9px 0 7px; }
-.doctitle { order: 2; font-size: 9.5px; font-weight: 700; letter-spacing: 0.1em; color: #4b5563; text-transform: uppercase; }
-.exam { order: 1; margin: 0; font-size: 15px; font-weight: 700; color: ${accent}; letter-spacing: 0.01em; }
-.exam span { font-size: 10.5px; font-weight: 400; color: #6b7280; }
-${template.font === 'mixed' ? `.head .titles, .exam, table.results th { font-family: "Times New Roman", Times, Georgia, serif; }` : ''}
+/* Letterhead: the crest and the laboratory's name on the left, its contacts on
+   the right, a band of the laboratory's colour beneath. */
+.head.letterhead { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; padding-bottom: 9px;
+  border-bottom: 3.5px solid ${accent}; }
+.head.letterhead.no-crest { grid-template-columns: minmax(0, 1fr) auto; }
+.head.letterhead .crest img { height: 21mm; width: auto; max-width: 32mm; }
+.head.letterhead .titles { grid-column: auto; text-align: left; }
+.head.letterhead .fac { font-size: 19px; line-height: 1.15; color: ${accent}; letter-spacing: 0.005em; }
+.head.letterhead .org { margin-top: 2px; font-size: 9.5px; color: #374151; }
+.head.letterhead .addr { margin-top: 1px; font-size: 9.5px; }
+.head.letterhead .contact { font-size: 9.5px; color: #374151; text-align: right; line-height: 1.5; white-space: nowrap; }
+
+.doctitle { margin: 7px 0 6px; text-align: center; font-size: 9.5px; font-weight: 700; letter-spacing: 0.16em;
+  text-transform: uppercase; color: #4b5563; }
+
+/* Who the result belongs to, what was asked for, and when. */
+.identity { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr); gap: 0 14px;
+  border: 1px solid #d4dae4; border-radius: 4px; padding: 7px 10px; }
+.identity.has-qr { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr) 19mm; }
+.identity.control { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.identity .col { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 1.5px 8px; align-content: start; min-width: 0; }
+.identity .col > .name, .identity .col > .agesex, .identity .col > .barcode { grid-column: 1 / -1; }
+.identity .col + .col { border-left: 1px solid #e5e7eb; padding-left: 12px; }
+.identity .name { font-size: 13.5px; font-weight: 700; line-height: 1.2; color: #111827; word-break: break-word; }
+.identity .agesex { font-size: 10.5px; font-weight: 600; color: #1f2937; margin-bottom: 1px; }
+.identity .kv { display: contents; }
+.identity .kv span { font-size: 8.5px; line-height: 15px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; }
+.identity .kv strong { font-size: 10px; line-height: 15px; font-weight: 600; color: #111827; word-break: break-word; font-variant-numeric: tabular-nums; }
+.identity .dates .kv strong { white-space: nowrap; }
+.identity .barcode img { height: 8.5mm; max-width: 100%; display: block; object-fit: contain; object-position: left center; }
+.identity .barcode { margin-bottom: 1px; }
+.identity .qr { display: flex; align-items: center; justify-content: flex-end; border-left: 1px solid #e5e7eb; padding-left: 8px; }
+.identity .qr img { width: 17mm; height: 17mm; display: block; }
+.byhand { margin-left: 5px; font-style: normal; font-weight: 400; font-size: 8px; color: #92400e;
+  border: 1px solid #f2c48f; border-radius: 3px; padding: 0 3px; white-space: nowrap; vertical-align: 1px; }
+
+/* The examination. */
+.titlebar { margin: 9px 0 6px; text-align: center; }
+.exam { margin: 0; font-size: 14.5px; font-weight: 700; color: ${accent}; letter-spacing: 0.02em; text-transform: uppercase; }
+.exam span { font-size: 10px; font-weight: 400; color: #6b7280; text-transform: none; letter-spacing: 0; }
+.facts { margin-top: 2px; display: flex; justify-content: center; flex-wrap: wrap; gap: 3px 16px; font-size: 9.5px; color: #374151; }
+.facts b { font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em; font-size: 8.5px; margin-right: 3px; }
+${template.font === 'mixed' ? `.head .titles, .exam, .doctitle, table.results th { font-family: "Times New Roman", Times, Georgia, serif; }` : ''}
 ${template.font === 'mono-values' ? `.c-result, .c-reference, .c-unit { font-family: ui-monospace, "Courier New", monospace; }` : ''}
 
-/* Who the result belongs to, and the specimen it was measured on. */
-.identity, .specimen { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px 16px; }
-.identity { border: 1px solid #cfd6e1; border-radius: 4px; padding: 7px 10px; background: #f8fafc; }
-.specimen { margin: 6px 0 9px; padding: 0 10px 7px; border-bottom: 1px solid #111; }
-.identity > div, .specimen > div { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
-.identity span, .specimen span { flex: 0 0 auto; min-width: 70px; font-size: 9px; color: #4b5563; text-transform: uppercase; letter-spacing: 0.05em; }
-.identity strong { font-weight: 700; font-size: 11px; word-break: break-word; }
-.specimen strong { font-weight: 600; font-size: 10.5px; word-break: break-word; }
-.byhand { margin-left: 5px; font-style: normal; font-weight: 400; font-size: 8.5px; color: #92400e;
-  border: 1px solid #f2c48f; border-radius: 3px; padding: 0 3px; white-space: nowrap; }
-.entered { margin: 4px 0 0; font-size: 8.5px; color: #92400e; }
-
+/* The results, with the analyser's graphs beside them where it drew any. */
+.results-area { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 14px; align-items: start; }
+.results-area.with-graphs { grid-template-columns: minmax(0, 1fr) 43%; }
+.table-col { min-width: 0; }
 table.results { width: 100%; border-collapse: collapse; }
-table.results th { text-align: left; font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; color: #374151;
-  border-bottom: 1.5px solid #111; padding: 4px 6px; }
-table.results td { padding: 4px 6px; border-bottom: 1px solid #e5e7eb; vertical-align: top; font-size: 11px; }
-.sheet.dense table.results td { padding: 2px 6px; font-size: 10.5px; line-height: 1.3; }
+table.results th { text-align: left; font-size: 8.5px; letter-spacing: 0.06em; text-transform: uppercase; color: #fff;
+  background: ${accent}; padding: 4px 6px; font-weight: 700; white-space: nowrap; }
+table.results td { padding: 3.5px 6px; border-bottom: 1px solid #e5e7eb; vertical-align: top; font-size: 10.5px; }
+.sheet.dense table.results td { padding: 2px 6px; font-size: 10px; line-height: 1.28; }
 .sheet.dense table.results th { padding: 3px 6px; }
-table.results tr:last-child td { border-bottom: 1px solid #111; }
+table.results tr:last-child td { border-bottom: 1px solid #9ca3af; }
 .c-result, .c-flag { font-variant-numeric: tabular-nums; }
-th.c-result, td.c-result { text-align: right; width: 78px; font-weight: 700; }
-th.c-flag, td.c-flag { width: 36px; text-align: center; font-weight: 700; }
+th.c-result, td.c-result { text-align: right; width: 70px; font-weight: 600; }
+th.c-flag, td.c-flag { width: 32px; text-align: center; font-weight: 700; }
 td.c-flag.t-none { font-weight: 400; color: #9ca3af; }
-th.c-unit, td.c-unit { width: 100px; color: #4b5563; }
-th.c-reference, td.c-reference { width: 140px; color: #374151; font-variant-numeric: tabular-nums; }
-td.c-reference .pop { display: block; font-size: 8.5px; color: #9ca3af; }
-th.c-method, td.c-method { width: 110px; color: #4b5563; font-size: 9.5px; }
+th.c-unit, td.c-unit { width: 66px; color: #4b5563; }
+th.c-reference, td.c-reference { width: 112px; color: #374151; font-variant-numeric: tabular-nums; }
+td.c-reference .pop { display: block; font-size: 8px; color: #9ca3af; }
+th.c-method, td.c-method { width: 96px; color: #4b5563; font-size: 9px; }
 td.c-parameter { font-weight: 600; }
-.calc { margin-left: 6px; font-style: normal; font-weight: 400; font-size: 8.5px; color: ${accent};
-  border: 1px solid ${accent}; border-radius: 3px; padding: 0 3px; letter-spacing: 0.02em; opacity: 0.85; }
-td.t-high, td.t-critical { color: #b91c1c; }
-td.t-low { color: #1d4ed8; }
-td.t-abnormal { color: #b45309; }
+td.c-parameter .sub { display: block; font-weight: 400; font-size: 8px; line-height: 1.2; color: #6b7280; letter-spacing: 0.01em; }
+td.t-high, td.t-critical { color: #b91c1c; font-weight: 700; }
+td.t-low { color: #1d4ed8; font-weight: 700; }
+td.t-abnormal { color: #b45309; font-weight: 700; }
 .none { color: #9ca3af; font-weight: 400; }
 .empty { font-size: 11px; color: #6b7280; padding: 10px 0; }
+.notes { margin-top: 5px; display: flex; flex-direction: column; gap: 2px; }
+.legend { margin: 0; font-size: 8.5px; color: #4b5563; display: flex; gap: 4px 14px; flex-wrap: wrap; }
+.legend b { color: ${accent}; margin-right: 3px; }
+.withheld { margin: 0; font-size: 8.5px; color: #4b5563; line-height: 1.4; }
+.withheld b { color: #1f2937; }
 
-.notes { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
-.legend { margin: 0; font-size: 9px; color: #4b5563; display: flex; gap: 14px; flex-wrap: wrap; }
-.legend b { color: ${accent}; }
-.calcnote { margin: 0; font-size: 9px; color: #4b5563; line-height: 1.4; }
-.calcnote b { color: #1f2937; }
-.messages { margin-top: 9px; border-top: 1px solid #d1d5db; padding-top: 6px; }
-/* The interpretive messages, laid out the way the analyser's own printout lays
-   them out: one column per part of the count, each headed as the instrument
-   heads it. */
-.ipm-row { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; }
-.ipm { min-width: 140px; flex: 1 1 140px; }
-.ipm h5 { margin: 0 0 3px; font-size: 9px; text-transform: uppercase; letter-spacing: 0.06em; color: ${accent}; }
-.ipm ul { margin: 0; padding-left: 14px; font-size: 10px; }
+/* The analyser's graphs: a frame each, labelled as its own printout labels them. */
+.graphs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.graphs.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.graphs figure { margin: 0; border: 1px solid #c7cdd6; border-radius: 3px; background: #fff; aspect-ratio: 1 / 0.86;
+  display: flex; flex-direction: column; overflow: hidden; break-inside: avoid; }
+.graphs figcaption { padding: 2px 5px; font-size: 8px; font-weight: 700; letter-spacing: 0.06em; color: #374151;
+  border-bottom: 1px solid #e5e7eb; background: #f8fafc; }
+.graphs img { flex: 1 1 auto; min-height: 0; width: 100%; object-fit: contain; display: block; }
+
+/* What the analyser suspected, as its own printout groups it. */
+.messages { margin-top: 8px; padding-top: 5px; border-top: 1px solid #d1d5db; display: flex; gap: 6px 20px; flex-wrap: wrap; align-items: flex-start; }
+.ipm { min-width: 130px; flex: 1 1 130px; }
+.ipm h5 { margin: 0 0 2px; font-size: 8.5px; text-transform: uppercase; letter-spacing: 0.06em; color: ${accent}; }
+.ipm ul { margin: 0; padding-left: 13px; font-size: 9.5px; }
 .ipm li { margin: 0 0 1px; }
-/* Scattergrams, where the analyser transmits them. A fixed frame so a run of
-   them lines up, and never cut in half. */
-.graphics { margin-top: 9px; border-top: 1px solid #d1d5db; padding-top: 6px; }
-.graphics h4 { margin: 0 0 5px; font-size: 9px; text-transform: uppercase; letter-spacing: 0.06em; color: #4b5563; }
-.graphic-grid { display: flex; flex-wrap: wrap; gap: 8px; }
-.graphic-grid figure { margin: 0; width: 112px; break-inside: avoid; }
-.graphic-grid img { width: 100%; height: 100px; object-fit: contain; border: 1px solid #d1d5db; background: #fff; }
-.graphic-grid figcaption { margin-top: 2px; font-size: 8.5px; text-align: center; color: #4b5563; }
-.disclaimer { margin-top: 8px; font-size: 9px; color: #4b5563; }
-.sign { display: flex; gap: 40px; margin-top: 14px; }
-.sign > div { flex: 1; }
-.sign .rule { display: block; border-bottom: 1px solid #111; height: 26px; }
-.sign em { font-style: normal; font-size: 9px; color: #4b5563; }
-.end { margin: 10px 0 0; text-align: center; font-size: 9px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #4b5563; }
+
+/* The interpretation and the comment. */
+.remarks { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.remark { border-left: 2.5px solid ${accent}; padding: 1px 0 1px 9px; }
+.remark h4 { margin: 0 0 1px; font-size: 8.5px; text-transform: uppercase; letter-spacing: 0.07em; color: ${accent}; }
+.remark p { margin: 0; font-size: 9.5px; color: #1f2937; white-space: pre-line; line-height: 1.42; }
+.disclaimer { margin-top: 8px; font-size: 8.5px; color: #4b5563; }
+
+.end { margin: 8px 0 0; display: flex; align-items: center; gap: 10px; font-size: 8.5px; font-weight: 700;
+  letter-spacing: 0.14em; text-transform: uppercase; color: #6b7280; }
+.end::before, .end::after { content: ''; flex: 1 1 auto; border-top: 1px solid #d1d5db; }
+
+/* Who released the report. */
+.sign { display: flex; justify-content: flex-end; margin-top: 8px; }
+.sig { width: 64mm; text-align: center; }
+.sig-caption { font-size: 8.5px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.06em; }
+.sig-space { height: 14mm; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid #374151; }
+.sig-space img { max-height: 13mm; max-width: 52mm; object-fit: contain; display: block; }
+.sig-name { margin-top: 3px; font-size: 10.5px; font-weight: 700; color: #111827; }
+.sig-role { font-size: 9px; color: #374151; }
+.sig-when { font-size: 8.5px; color: #6b7280; font-variant-numeric: tabular-nums; }
+.sig.unsigned .sig-name { font-weight: 600; color: #6b7280; letter-spacing: 0.04em; }
+
 .foot { margin-top: 8px; border-top: 1px solid #9ca3af; padding-top: 4px; font-size: 8.5px; color: #4b5563; }
 .foot-row { display: flex; justify-content: space-between; gap: 12px; }
 .pageno { font-weight: 700; white-space: nowrap; color: #111827; }
 .provenance { margin-top: 2px; display: flex; justify-content: space-between; gap: 12px; color: #6b7280; }
 .delivery { margin-top: 2px; color: #6b7280; }
+.sheet.style-letterhead .foot { border-bottom: 3.5px solid ${accent}; padding-bottom: 4px; }
 
 @media print {
   body { background: #fff; }
@@ -1195,11 +1523,10 @@ td.t-abnormal { color: #b45309; }
  *
  * The server sets a long examination closer; this then measures each page as
  * drawn and, where it would still run over, scales that page down to fit, no
- * smaller than about two thirds. Run when the page loads and again just
- * before it prints, so the measurement is of the page actually printed.
- *
- * The same steps are repeated by the extension's print page, which may not run
- * a script carried inside the document.
+ * smaller than about two thirds. Scaling changes where lines wrap, so a page is
+ * measured again at each scale tried, and the largest scale that fits is kept.
+ * Run when the page loads and again just before it prints, so the measurement
+ * is of the page actually printed.
  */
 const FIT_SCRIPT = `(function () {
   var MM = 96 / 25.4;
@@ -1211,10 +1538,17 @@ const FIT_SCRIPT = `(function () {
       if (!room) continue;
       page.style.zoom = '';
       page.style.minHeight = '0px';
-      var natural = page.scrollHeight;
-      var zoom = natural > room ? Math.max(0.62, Math.floor((room / natural) * 1000) / 1000) : 1;
-      if (zoom < 1) page.style.zoom = String(zoom);
-      page.style.minHeight = (room / zoom) + 'px';
+      var natural = page.getBoundingClientRect().height;
+      if (natural <= room) { page.style.minHeight = room + 'px'; continue; }
+      var fits = 0.62, over = 1, zoom = Math.max(0.62, Math.min(0.999, room / natural));
+      for (var step = 0; step < 8; step += 1) {
+        page.style.zoom = String(zoom);
+        if (page.getBoundingClientRect().height <= room) fits = zoom; else over = zoom;
+        zoom = (fits + over) / 2;
+      }
+      fits = Math.floor(fits * 1000) / 1000;
+      page.style.zoom = String(fits);
+      page.style.minHeight = (room / fits) + 'px';
     }
   }
   fit();

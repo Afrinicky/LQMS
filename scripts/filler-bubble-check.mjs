@@ -82,17 +82,20 @@ console.log('----------------------------------------------');
     /<button class="print[^"]*"[^>]*>\$\{PRINT\}<\/button>\s*<button class="live"/.test(header));
   check('and it stays hidden until the host says this person may print', /<button class="print hidden"/.test(header)
     && /verdict\?\.mayPrint/.test(bubble));
+  check('it opens the print window through the worker', /ask\('openPrintWindow', request\)/.test(bubble));
+  check('the live panel has a print button of its own, for the analyser chosen there',
+    /class="lvprint/.test(bubble) && /ask\('openPrintWindow', \{ linkId: Number\(liveLinkId\) \|\| null \}\)/.test(bubble));
+  check('nothing is printed from inside the form any more', !/print\.html/.test(bubble) && !/data-ask-field="/.test(bubble));
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
-  check('the print page may be opened inside a form',
-    (manifest.web_accessible_resources ?? []).some(entry => (entry.resources ?? []).includes('print.html')));
-  const printer = fs.readFileSync(path.join(EXT, 'print.js'), 'utf8');
+  check('the extension exposes no page to the forms', !(manifest.web_accessible_resources ?? []).length);
+  check('and carries no print page', !fs.existsSync(path.join(EXT, 'print.html')) && !fs.existsSync(path.join(EXT, 'print.js')));
   const background = fs.readFileSync(path.join(EXT, 'background.js'), 'utf8');
-  check('only the print page may take a report from the worker',
-    /startsWith\(chrome\.runtime\.getURL\('print\.html'\)\)/.test(background));
-  check('and it answers the panel with the key it was given', /postMessage\(\{ sechlimsPrint: state, key/.test(printer));
-  const report = fs.readFileSync(path.join(EXT, '..', 'server', 'services', 'labReport.ts'), 'utf8');
-  check('it keeps each page to one sheet by the same rule as the report',
-    /Math\.max\(0\.62/.test(printer) && /Math\.max\(0\.62/.test(report));
+  check('the worker asks the host for a sign-in code for the window', /call\('\/auth\/handoff', \{ method: 'POST'/.test(background));
+  check('and opens the print page with the code after the #, never a token',
+    /\/print-window\?opened=\$\{Date\.now\(\)\}#handoff=\$\{encodeURIComponent\(handoff\.code\)\}/.test(background)
+    && !/print-window[^`]*sessionToken/.test(background));
+  check('as a window of its own, one at a time', /chrome\.windows\.create\(\{ url, type: 'popup'/.test(background)
+    && /heldPrintWindow\(\)/.test(background));
 }
 
 /* ==========================================================================

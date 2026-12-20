@@ -1,8 +1,9 @@
 /**
  * What one host says to another.
  *
- * Three things, and no more: a child offers a transmission, a child asks for
- * a sample it does not hold, and either asks the other whether it is there.
+ * Three things, and no more: a child offers a transmission (and later the
+ * graphs that came with it), a child asks for a sample it does not hold, and
+ * either asks the other whether it is there.
  * Nothing here changes a link, a form or a setting on the far side — a
  * mother does not reach into a child and alter how it works.
  *
@@ -16,6 +17,7 @@ import { recordTransmission, alreadyRecorded } from '../services/instrumentBridg
 import { findTransmissions } from '../services/resultFiller/pending.js';
 import { meshFetch, meshHeaders, meshSettings, saveMeshSettings, secretMatches } from '../services/mesh.js';
 import { flushToMother } from '../services/meshForwarder.js';
+import { graphsForTransfer, keepGraphs } from '../services/instrumentBridge/graphics.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { serverProductName } from '../services/productName.js';
 
@@ -118,6 +120,32 @@ export function meshRoutes() {
   });
 
   /**
+   * The graphs of a transmission the mother already holds.
+   *
+   * A picture is often written after its result is sent, so a child sends the
+   * graphs on their own once it has them. They are filed against the
+   * transmission by its fingerprint; one for a transmission the mother has not
+   * received is refused, and the child offers it again later.
+   */
+  router.post('/graphs', authorised, (req, res) => {
+    const db = getDb();
+    const fingerprint = String(req.body?.fingerprint ?? '').slice(0, 80);
+    if (!fingerprint) return res.status(400).json({ error: 'Which transmission?' });
+    const key = String(req.get('x-mesh-host-key') ?? '').slice(0, 80);
+    const origin = String(req.get('x-mesh-host-name') ?? '').slice(0, 80) || 'A host';
+    const held = db.prepare(`SELECT id FROM instrument_messages
+        WHERE message_hash = ? AND peer = ? ORDER BY id DESC LIMIT 1`).get(fingerprint, `mesh:${key || origin}`) as any;
+    if (!held) return res.status(409).json({ error: 'That transmission has not arrived here yet.' });
+    try {
+      const kept = keepGraphs(db, Number(held.id), req.body?.graphs);
+      noteChild(req);
+      res.json({ ok: true, kept });
+    } catch (error) {
+      res.status(500).json({ error: `Those graphs could not be stored: ${(error as Error).message}` });
+    }
+  });
+
+  /**
    * A sample a child does not hold, asked of the mother.
    *
    * Read-only, and the same lookup the filler makes locally, so an answer
@@ -145,7 +173,14 @@ export function meshRoutes() {
        * wrote it, and the fingerprint that tells the child it already has
        * this one.
        */
-      res.json({ transmissions: found.map(transmission => ({ ...transmission, ...rawOf(db, transmission.id) })) });
+      res.json({
+        transmissions: found.map(transmission => ({
+          ...transmission, ...rawOf(db, transmission.id),
+          // The pictures that came with it, so a report printed on the child
+          // shows the same graphs.
+          graphs: graphsForTransfer(db, transmission.id),
+        })),
+      });
     } catch (error) {
       res.status(500).json({ error: (error as Error).message });
     }

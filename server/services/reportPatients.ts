@@ -14,6 +14,7 @@ import {
   PATIENT_DETAIL_LABELS, REQUIRED_PATIENT_DETAILS, type PatientDetail,
 } from '../../shared/constants/reportTests.js';
 import type { Demographics } from './resultFiller/demographics.js';
+import { withdrawRelease } from './reportRelease.js';
 
 type DB = any;
 
@@ -24,11 +25,25 @@ export interface KeptDetails {
   birthDate: string | null;
   /** As stated: '45 years', '11 months'. */
   age: string | null;
+  /** The ward or clinic that sent the sample. */
+  ward: string | null;
+  /** The clinician who requested the examination. */
+  doctor: string | null;
+  /** When the sample was drawn: `2026-12-20 08:10`, or a date alone. */
+  collectedAt: string | null;
   enteredBy: string | null;
   enteredAt: string | null;
 }
 
 const FIELDS = ['patientId', 'patientName', 'sex', 'birthDate', 'age'] as const;
+
+/**
+ * Details a report prints where somebody supplies them, and prints without.
+ * Kept apart from the patient's details, so a form that edits only those
+ * leaves these as they were.
+ */
+export const OPTIONAL_FIELDS = ['ward', 'doctor', 'collectedAt'] as const;
+export type OptionalDetail = (typeof OPTIONAL_FIELDS)[number];
 
 export function keptDetails(db: DB, messageId: number): KeptDetails | null {
   try {
@@ -45,15 +60,43 @@ export function keptDetails(db: DB, messageId: number): KeptDetails | null {
       sex: row.sex === 'M' || row.sex === 'F' ? row.sex : null,
       birthDate: row.birth_date ?? null,
       age: row.age ?? null,
+      ward: row.ward ?? null,
+      doctor: row.doctor ?? null,
+      collectedAt: row.collected_at ?? null,
       enteredBy: row.updated_name ?? row.by_name ?? null,
       enteredAt: row.updated_at ?? row.entered_at ?? null,
     };
-    return FIELDS.some(field => kept[field]) ? kept : null;
+    return [...FIELDS, ...OPTIONAL_FIELDS].some(field => kept[field]) ? kept : null;
   } catch { return null; }
 }
 
-/** What a person typed, checked. An empty field means "not entered by hand". */
-export function detailsPayload(body: any): { error: string } | { details: Omit<KeptDetails, 'enteredBy' | 'enteredAt'> } {
+/**
+ * When the sample was drawn, as typed: a date, or a date and a time.
+ * Returns the stored form, `2026-12-20 08:10`, or a reason it cannot be read.
+ */
+function collectionMoment(value: string | null): { at: string | null } | { error: string } {
+  if (!value) return { at: null };
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{1,2}):(\d{2}))?$/.exec(value);
+  if (!match) return { error: 'Give the collection time as a date and, if known, a time.' };
+  const [, day, hour, minute] = match;
+  if (!Number.isFinite(Date.parse(`${day}T00:00:00Z`))) return { error: 'Give the collection time as a date and, if known, a time.' };
+  if (hour !== undefined && (Number(hour) > 23 || Number(minute) > 59)) {
+    return { error: 'Give the collection time as a date and, if known, a time.' };
+  }
+  const at = hour === undefined ? day : `${day} ${hour.padStart(2, '0')}:${minute}`;
+  // A sample is not drawn tomorrow. A day of grace allows for clocks set a little ahead.
+  if (Date.parse(`${day}T00:00:00Z`) > Date.now() + 86_400_000) return { error: 'The collection time is in the future.' };
+  return { at };
+}
+
+/**
+ * What a person typed, checked. An empty field means "not entered by hand".
+ *
+ * The ward, the requesting clinician and the collection time are replaced only
+ * where the request names them, so a form that edits the patient alone leaves
+ * them as they were.
+ */
+export function detailsPayload(body: any): { error: string } | { details: Omit<KeptDetails, 'enteredBy' | 'enteredAt'>; optional: OptionalDetail[] } {
   const text = (value: unknown, limit: number) => {
     const raw = String(value ?? '').replace(/\s+/g, ' ').trim();
     return raw ? raw.slice(0, limit) : null;
@@ -76,6 +119,9 @@ export function detailsPayload(body: any): { error: string } | { details: Omit<K
     if (born > Date.now()) return { error: 'The date of birth is in the future.' };
   }
 
+  const collected = collectionMoment(text(body?.collectedAt, 16));
+  if ('error' in collected) return { error: collected.error };
+
   return {
     details: {
       patientId: text(body?.patientId, 60),
@@ -83,7 +129,11 @@ export function detailsPayload(body: any): { error: string } | { details: Omit<K
       sex,
       birthDate: birthText,
       age: age ? age.label : null,
+      ward: text(body?.ward, 80),
+      doctor: text(body?.doctor, 120),
+      collectedAt: collected.at,
     },
+    optional: OPTIONAL_FIELDS.filter(field => body != null && typeof body === 'object' && field in body),
   };
 }
 
@@ -97,27 +147,50 @@ export function detailsPayload(body: any): { error: string } | { details: Omit<K
 export function saveKeptDetails(
   db: DB,
   messageId: number,
-  details: Omit<KeptDetails, 'enteredBy' | 'enteredAt'>,
+  given: Omit<KeptDetails, 'ward' | 'doctor' | 'collectedAt' | 'enteredBy' | 'enteredAt'>
+    & Partial<Pick<KeptDetails, OptionalDetail>>,
   userId: number,
+  optional: readonly OptionalDetail[] = [],
 ): { before: KeptDetails | null; after: KeptDetails | null } {
   const before = keptDetails(db, messageId);
-  const empty = FIELDS.every(field => !details[field]);
+  // An optional detail the request did not name stays as it was.
+  const details = {
+    ...given,
+    ward: optional.includes('ward') ? given.ward ?? null : before?.ward ?? null,
+    doctor: optional.includes('doctor') ? given.doctor ?? null : before?.doctor ?? null,
+    collectedAt: optional.includes('collectedAt') ? given.collectedAt ?? null : before?.collectedAt ?? null,
+  };
+  const empty = [...FIELDS, ...OPTIONAL_FIELDS].every(field => !details[field]);
   if (empty) {
     db.prepare('DELETE FROM rf_report_patients WHERE instrument_message_id = ?').run(messageId);
+    withdrawIfChanged(db, messageId, before, null, userId);
     return { before, after: null };
   }
   const existing = db.prepare('SELECT id FROM rf_report_patients WHERE instrument_message_id = ?').get(messageId) as any;
   if (existing) {
     db.prepare(`UPDATE rf_report_patients SET patient_id = ?, patient_name = ?, sex = ?, birth_date = ?, age = ?,
-        updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
-      .run(details.patientId, details.patientName, details.sex, details.birthDate, details.age, userId, existing.id);
+        ward = ?, doctor = ?, collected_at = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+      .run(details.patientId, details.patientName, details.sex, details.birthDate, details.age,
+        details.ward, details.doctor, details.collectedAt, userId, existing.id);
   } else {
     db.prepare(`INSERT INTO rf_report_patients
-        (instrument_message_id, patient_id, patient_name, sex, birth_date, age, entered_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(messageId, details.patientId, details.patientName, details.sex, details.birthDate, details.age, userId);
+        (instrument_message_id, patient_id, patient_name, sex, birth_date, age, ward, doctor, collected_at, entered_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(messageId, details.patientId, details.patientName, details.sex, details.birthDate, details.age,
+        details.ward, details.doctor, details.collectedAt, userId);
   }
-  return { before, after: keptDetails(db, messageId) };
+  const after = keptDetails(db, messageId);
+  withdrawIfChanged(db, messageId, before, after, userId);
+  return { before, after };
+}
+
+/**
+ * An authorised report whose details change is no longer the report that was
+ * signed, so its authorisation is withdrawn.
+ */
+function withdrawIfChanged(db: DB, messageId: number, before: KeptDetails | null, after: KeptDetails | null, userId: number): void {
+  const changed = [...FIELDS, ...OPTIONAL_FIELDS].some(field => (before?.[field] ?? null) !== (after?.[field] ?? null));
+  if (changed) withdrawRelease(db, messageId, userId, 'The patient\u2019s details were changed after the report was authorised.');
 }
 
 /**

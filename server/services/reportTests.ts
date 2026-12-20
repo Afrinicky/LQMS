@@ -23,6 +23,20 @@ function list(value: unknown): string[] {
   } catch { return []; }
 }
 
+function methods(value: unknown): Record<string, string> {
+  if (typeof value !== 'string' || !value.trim()) return {};
+  try {
+    const parsed = JSON.parse(value);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [name, method] of Object.entries(parsed)) {
+      const text = String(method ?? '').trim();
+      if (text) out[String(name)] = text;
+    }
+    return out;
+  } catch { return {}; }
+}
+
 function fromRow(row: any): ReportTest {
   return {
     id: Number(row.id),
@@ -32,6 +46,9 @@ function fromRow(row: any): ReportTest {
     method: row.method ?? '',
     members: list(row.members),
     calculated: list(row.calculated),
+    graphs: Number(row.graphs ?? 0) === 1,
+    interpretation: row.interpretation ?? '',
+    memberMethods: methods(row.member_methods),
     sortOrder: Number(row.sort_order ?? 100),
     isActive: Number(row.is_active) === 1,
     isBuiltIn: Number(row.is_builtin) === 1,
@@ -43,12 +60,12 @@ function ensureSeeded(db: DB): void {
   const count = Number((db.prepare('SELECT COUNT(*) AS n FROM rf_report_tests').get() as any)?.n ?? 0);
   if (count > 0) return;
   const insert = db.prepare(`INSERT OR IGNORE INTO rf_report_tests
-      (test_code, name, specimen, method, members, calculated, sort_order, is_active, is_builtin)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)`);
+      (test_code, name, specimen, method, members, calculated, graphs, sort_order, is_active, is_builtin)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`);
   db.transaction(() => {
     for (const test of DEFAULT_REPORT_TESTS) {
       insert.run(test.testCode, test.name, test.specimen, test.method,
-        JSON.stringify(test.members), JSON.stringify(test.calculated), test.sortOrder);
+        JSON.stringify(test.members), JSON.stringify(test.calculated), test.graphs ? 1 : 0, test.sortOrder);
     }
   })();
 }
@@ -109,8 +126,23 @@ export interface TestPayload {
   method: string;
   members: string[];
   calculated: string[];
+  graphs: boolean;
+  interpretation: string;
+  memberMethods: Record<string, string>;
   sortOrder: number;
   isActive: boolean;
+}
+
+/** A method for each parameter the examination prints, and for nothing else. */
+function methodsFor(value: unknown, parameters: string[]): Record<string, string> {
+  const given = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const byKey = new Map(Object.entries(given).map(([name, method]) => [parameterKey(name), clean(method, 80)] as const));
+  const out: Record<string, string> = {};
+  for (const name of parameters) {
+    const method = byKey.get(parameterKey(name));
+    if (method) out[name] = method;
+  }
+  return out;
 }
 
 function clean(value: unknown, limit: number): string {
@@ -148,6 +180,9 @@ export function testPayload(body: any, before: ReportTest | null): { error: stri
   const calculated = names(body?.calculated ?? before?.calculated, 20);
   if (!members.length && !calculated.length) return { error: 'An examination needs at least one parameter.' };
   const order = Number(body?.sortOrder ?? before?.sortOrder ?? 100);
+  // Paragraphs are kept: an interpretation is often a short table of bands.
+  const interpretation = String(body?.interpretation ?? before?.interpretation ?? '')
+    .replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 2000);
   return {
     payload: {
       testCode: code,
@@ -156,6 +191,9 @@ export function testPayload(body: any, before: ReportTest | null): { error: stri
       method: clean(body?.method ?? before?.method, 120),
       members,
       calculated,
+      graphs: body?.graphs === undefined ? (before?.graphs ?? false) : body.graphs === true,
+      interpretation,
+      memberMethods: methodsFor(body?.memberMethods ?? before?.memberMethods, [...members, ...calculated]),
       sortOrder: Number.isFinite(order) ? Math.min(9999, Math.max(0, Math.round(order))) : 100,
       isActive: body?.isActive === undefined ? (before?.isActive ?? true) : body.isActive !== false,
     },
@@ -167,10 +205,12 @@ export function createTest(db: DB, payload: TestPayload, userId: number): Report
   const taken = db.prepare('SELECT id FROM rf_report_tests WHERE test_code = ?').get(payload.testCode) as any;
   if (taken) throw new Error(`Another examination already uses the code ${payload.testCode}.`);
   const inserted = db.prepare(`INSERT INTO rf_report_tests
-      (test_code, name, specimen, method, members, calculated, sort_order, is_active, is_builtin, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`)
+      (test_code, name, specimen, method, members, calculated, graphs, interpretation, member_methods,
+       sort_order, is_active, is_builtin, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`)
     .run(payload.testCode, payload.name, payload.specimen || null, payload.method || null,
-      JSON.stringify(payload.members), JSON.stringify(payload.calculated), payload.sortOrder,
+      JSON.stringify(payload.members), JSON.stringify(payload.calculated), payload.graphs ? 1 : 0,
+      payload.interpretation || null, JSON.stringify(payload.memberMethods), payload.sortOrder,
       payload.isActive ? 1 : 0, userId);
   return testById(db, Number(inserted.lastInsertRowid))!;
 }
@@ -179,9 +219,11 @@ export function updateTest(db: DB, id: number, payload: TestPayload, userId: num
   const taken = db.prepare('SELECT id FROM rf_report_tests WHERE test_code = ? AND id != ?').get(payload.testCode, id) as any;
   if (taken) throw new Error(`Another examination already uses the code ${payload.testCode}.`);
   db.prepare(`UPDATE rf_report_tests SET test_code = ?, name = ?, specimen = ?, method = ?, members = ?,
-      calculated = ?, sort_order = ?, is_active = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+      calculated = ?, graphs = ?, interpretation = ?, member_methods = ?, sort_order = ?, is_active = ?,
+      updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
     .run(payload.testCode, payload.name, payload.specimen || null, payload.method || null,
-      JSON.stringify(payload.members), JSON.stringify(payload.calculated), payload.sortOrder,
+      JSON.stringify(payload.members), JSON.stringify(payload.calculated), payload.graphs ? 1 : 0,
+      payload.interpretation || null, JSON.stringify(payload.memberMethods), payload.sortOrder,
       payload.isActive ? 1 : 0, userId, id);
   return testById(db, id)!;
 }

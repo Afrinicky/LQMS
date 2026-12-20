@@ -54,6 +54,7 @@ const BloodBankHandoverPage = lazy(() => import('./pages/BloodBankHandoverPage')
 const MonthlyReportsPage = lazy(() => import('./pages/MonthlyReportsPage').then(m => ({ default: m.MonthlyReportsPage })));
 const SystemAuditPage = lazy(() => import('./pages/SystemAuditPage').then(m => ({ default: m.SystemAuditPage })));
 const StaffPortalPage = lazy(() => import('./pages/StaffPortalPage').then(m => ({ default: m.StaffPortalPage })));
+const PrintWindow = lazy(() => import('./components/middleware/PrintWindow'));
 
 const ModuleFallback = () => <div className="card">Loading module…</div>;
 
@@ -164,6 +165,9 @@ function Gate({ children }: { children: React.ReactNode }) {
     if (loading) return <StartupShell heading="Starting up" message="Checking session…" />;
 
     if (!user) {
+      // The print window, and the page a report's QR code opens, sign in for
+      // themselves, so they open without a session.
+      if (location.pathname === '/print-window' || location.pathname.startsWith('/r/')) return <>{children}</>;
       // Not signed in — only the login screen is reachable.
       if (location.pathname !== '/login') return <Navigate to="/login" replace />;
       return <>{children}</>;
@@ -192,6 +196,9 @@ function AppRoutes() {
   return <Routes>
     <Route path="/setup" element={<SetupPage/>}/>
     <Route path="/login" element={<LoginPage/>}/>
+    {/* A window of its own, opened from the Result Filler and by a printed report's QR code. */}
+    <Route path="/print-window" element={<Suspense fallback={<ModuleFallback/>}><PrintWindow/></Suspense>}/>
+    <Route path="/r/:token" element={<Suspense fallback={<ModuleFallback/>}><PrintWindow/></Suspense>}/>
     <Route element={<ModuleProvider><PermissionProvider><AnalyserTransmissionProvider><DutyReminderProvider><CommunicationsProvider><AppLayout/></CommunicationsProvider></DutyReminderProvider></AnalyserTransmissionProvider></PermissionProvider></ModuleProvider>}>
       <Route index element={<Navigate to="/home"/>}/>
       <Route path="/home" element={<Home/>}/>

@@ -100,13 +100,17 @@ Menu.setApplicationMenu(null);
  * Nothing else is exposed: these three verbs and the state of the one that
  * toggles. Registered once — createWindow runs again after the window has been
  * closed, and ipcMain.handle refuses a second handler for the same channel.
+ *
+ * They act on the window that asked: the application's, or the print
+ * window's, each of which draws its own title bar.
  */
-ipcMain.handle('translis:window', (_event, action: string) => {
-  if (!window) return { maximized: false };
-  if (action === 'minimise') window.minimize();
-  else if (action === 'maximise') { window.isMaximized() ? window.unmaximize() : window.maximize(); }
-  else if (action === 'close') window.close();
-  return { maximized: window.isMaximized() };
+ipcMain.handle('translis:window', (event, action: string) => {
+  const target = BrowserWindow.fromWebContents(event.sender) ?? window;
+  if (!target || target.isDestroyed()) return { maximized: false };
+  if (action === 'minimise') target.minimize();
+  else if (action === 'maximise') { target.isMaximized() ? target.unmaximize() : target.maximize(); }
+  else if (action === 'close') target.close();
+  return { maximized: target.isMaximized() };
 });
 
 /*
@@ -305,6 +309,9 @@ function createWindow() {
    * to the browser.
    */
   window.webContents.setWindowOpenHandler(({ url }) => {
+    // The print page opens as the print window, with its own title bar.
+    const printing = printAddress(url);
+    if (printing) { openPrintWindow(printing); return { action: 'deny' }; }
     const own = url === 'about:blank' || url.startsWith('blob:') || url.startsWith('data:');
     if (own || url.startsWith(baseUrl)) return { action: 'allow' };
     void shell.openExternal(url);
@@ -449,7 +456,114 @@ function openLiveTransmission(): void {
   });
 
   liveWindow.on('closed', () => { liveWindow = null; });
+  // It opens one window, the print window, and nothing else.
+  liveWindow.webContents.setWindowOpenHandler(({ url }) => {
+    const printing = printAddress(url);
+    if (printing) openPrintWindow(printing);
+    return { action: 'deny' };
+  });
   void liveWindow.loadFile(path.join(here, 'live.html'), { query: { base: baseUrl } });
+}
+
+/**
+ * The print window.
+ *
+ * A window of its own over the host's print page, as the live transmission
+ * window is a window of its own: the details a report needs are completed
+ * there, the report is authorised and commented on, and it is printed. It is
+ * opened from the live transmission window and from the application, and it
+ * is signed in as the application is; where nobody is, it asks.
+ *
+ * One at a time. Asked again for something else, the window already open
+ * loads the new request, and asks first where changes in it are not saved.
+ */
+let printWindow: BrowserWindow | null = null;
+
+/** The host's own print page, or nothing: no other address opens here. */
+function printAddress(url: string): string | null {
+  try {
+    const target = new URL(url);
+    if (target.origin !== new URL(baseUrl).origin) return null;
+    if (target.pathname !== '/print-window' && !/^\/r\/[\w-]+$/.test(target.pathname)) return null;
+    return target.href;
+  } catch {
+    return null;
+  }
+}
+
+function openPrintWindow(url: string): void {
+  if (printWindow && !printWindow.isDestroyed()) {
+    const open = printWindow;
+    if (open.isMinimized()) open.restore();
+    open.show();
+    open.focus();
+    const now = new URL(open.webContents.getURL() || baseUrl);
+    const asked = new URL(url);
+    if (now.pathname + now.search !== asked.pathname + asked.search) {
+      // Refused when the person chooses to stay with changes not yet saved.
+      open.loadURL(url).catch(() => { /* stayed */ });
+    }
+    return;
+  }
+
+  const area = window && !window.isDestroyed() ? window.getBounds() : null;
+  const width = 1280;
+  const height = 860;
+  printWindow = new BrowserWindow({
+    width,
+    height,
+    x: area ? Math.round(area.x + Math.max(0, (area.width - width) / 2)) : undefined,
+    y: area ? Math.round(area.y + Math.max(0, (area.height - height) / 2)) : undefined,
+    minWidth: 760,
+    minHeight: 560,
+    show: false,
+    title: 'Laboratory reports',
+    frame: false,
+    titleBarStyle: process.platform === 'darwin' ? 'hidden' : 'default',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 14 } : undefined,
+    backgroundColor: '#0F1724',
+    webPreferences: {
+      preload: path.join(here, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  const opened = printWindow;
+
+  const tellRenderer = () => {
+    if (!opened.isDestroyed()) opened.webContents.send('translis:window-state', { maximized: opened.isMaximized() });
+  };
+  opened.on('maximize', tellRenderer);
+  opened.on('unmaximize', tellRenderer);
+  opened.once('ready-to-show', () => { opened.show(); opened.focus(); });
+  opened.on('closed', () => { if (printWindow === opened) printWindow = null; });
+
+  /*
+   * Changes not yet saved. The page says so before it is closed or reloaded,
+   * and the shell asks, because a window that stays open without a word
+   * looks like a window that does not close.
+   */
+  opened.webContents.on('will-prevent-unload', event => {
+    const answer = dialog.showMessageBoxSync(opened, {
+      type: 'question',
+      buttons: ['Leave', 'Stay'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Leave the print window?',
+      message: 'Changes not yet saved in this window will be discarded.',
+    });
+    if (answer === 0) event.preventDefault();
+  });
+
+  // A link elsewhere opens in the browser. The window opens no window of its own.
+  opened.webContents.setWindowOpenHandler(({ url: asked }) => {
+    const printing = printAddress(asked);
+    if (printing) openPrintWindow(printing);
+    else if (/^https?:/i.test(asked) && !asked.startsWith(baseUrl)) void shell.openExternal(asked);
+    return { action: 'deny' };
+  });
+
+  void opened.loadURL(url);
 }
 
 function createTray() {

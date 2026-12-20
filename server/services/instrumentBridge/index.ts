@@ -63,6 +63,7 @@ import {
   lhimsAccepted, lhimsMeasureId, lhimsResultUrl, lhimsSafeUrl,
 } from '../../../shared/constants/lhims.js';
 import { queueForMother } from '../meshForwarder.js';
+import { noteGraphs } from './graphics.js';
 import { alreadyRecorded, parkControlRun, recordTransmission } from './intake.js';
 import { diagnoseWatchPath } from './watchPath.js';
 import { describeSerialFault, listSerialPorts, type SerialFault } from './serialPort.js';
@@ -1828,6 +1829,13 @@ class Link {
          * results rather than losing them.
          */
         queueForMother(this.getDb, messageId);
+        /*
+         * The graphs the analyser named, read from the transmission as it
+         * arrived: the stored copy is cut short, and a picture sent inside the
+         * message is often longer than the cut on its own. Nothing is kept for
+         * a link whose graphs are switched off.
+         */
+        noteGraphs(this.getDb, messageId, this.id, message.raw || text);
       } catch (error) {
         // Losing the database is not a reason to drop the connection; the next
         // message may well land.

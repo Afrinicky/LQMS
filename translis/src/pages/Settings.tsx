@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Upload } from 'lucide-react';
 import { api, errorText } from '../../../src/services/api';
+import TextField from '../../../src/components/ui/TextField';
 import { useAuth } from '../../../src/hooks/useAuth';
 import { PageHeader } from '../../../src/components/ui';
 import { Notice } from '../../../src/components/ui/Feedback';
@@ -18,6 +20,10 @@ type Tab = typeof TABS[number];
 type Account = {
   id: number; username: string; fullName: string; isActive: number;
   profile: string; isAdministrator: number; createdAt: string;
+  /** Printed beneath the signature on a report this account authorises. */
+  designation: string | null;
+  hasSignature: number;
+  mayAuthorise: boolean;
 };
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
@@ -55,6 +61,7 @@ function Accounts() {
   const [message, setMessage] = useState<string | null>(null);
   const [resetting, setResetting] = useState<Account | null>(null);
   const [newPassword, setNewPassword] = useState('');
+  const [signing, setSigning] = useState<Account | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -85,6 +92,9 @@ function Accounts() {
     finally { setBusy(false); }
   }
 
+  // The authorisation card follows the account it was opened for as the list reloads.
+  const signingNow = signing ? accounts.find(account => account.id === signing.id) ?? signing : null;
+
   return <>
     <div className="card">
       <div className="section-head"><h3>Who uses this installation</h3></div>
@@ -96,18 +106,28 @@ function Accounts() {
 
       <table className="table">
         <thead>
-          <tr><th>Name</th><th>Username</th><th>Access</th><th>State</th><th /></tr>
+          <tr><th>Name</th><th>Username</th><th>Access</th><th>Reports</th><th>State</th><th /></tr>
         </thead>
         <tbody>
           {accounts.map(account => (
             <tr key={account.id}>
-              <td>{account.fullName}</td>
+              <td>
+                {account.fullName}
+                {account.designation && <span className="mw-sub">{account.designation}</span>}
+              </td>
               <td><code>{account.username}</code></td>
               <td>{account.profile}</td>
+              <td>
+                {account.mayAuthorise ? 'Authorises' : 'Prints'}
+                {account.mayAuthorise && !account.hasSignature && <span className="mw-sub t-warn">No signature on file</span>}
+              </td>
               <td>{account.isActive ? 'Active' : 'Suspended'}</td>
               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                 <button className="secondary" disabled={busy}
                   onClick={() => { setResetting(account); setNewPassword(''); }}>Reset password</button>
+                {' '}
+                <button className="secondary" disabled={busy}
+                  onClick={() => { setSigning(account); setError(null); setMessage(null); }}>Authorisation</button>
                 {' '}
                 <button className="secondary" disabled={busy || account.id === user?.id}
                   title={account.id === user?.id ? 'You cannot change your own access here.' : undefined}
@@ -156,6 +176,14 @@ function Accounts() {
       </div>
     )}
 
+    {signingNow && (
+      <Authorisation key={signingNow.id} account={signingNow} busy={busy}
+        onSave={(body, said) => change(signingNow, body, said)}
+        onSigned={async said => { setMessage(said); setError(null); await load(); }}
+        onError={setError}
+        onClose={() => setSigning(null)} />
+    )}
+
     <div className="card">
       <div className="section-head"><h3>Add somebody</h3></div>
       <div className="cx-rows">
@@ -183,6 +211,89 @@ function Accounts() {
       </div>
     </div>
   </>;
+}
+
+/**
+ * Whether an account authorises reports, and what its authorisation prints:
+ * the signature on file, the name and the designation.
+ */
+function Authorisation({ account, busy, onSave, onSigned, onError, onClose }: {
+  account: Account;
+  busy: boolean;
+  onSave: (body: Record<string, unknown>, said: string) => Promise<void>;
+  onSigned: (said: string) => Promise<void>;
+  onError: (message: string | null) => void;
+  onClose: () => void;
+}) {
+  const [authorises, setAuthorises] = useState(account.mayAuthorise);
+  const [designation, setDesignation] = useState(account.designation ?? '');
+  const [image, setImage] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const picker = useRef<HTMLInputElement | null>(null);
+
+  const showSignature = useCallback(async () => {
+    try {
+      const answer = await api<{ image: string | null }>(`/translis/accounts/${account.id}/signature`);
+      setImage(answer.image);
+    } catch { setImage(null); }
+  }, [account.id]);
+  useEffect(() => { void showSignature(); }, [showSignature]);
+
+  async function upload(file: File | null) {
+    if (!file) return;
+    setUploading(true); onError(null);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      await api(`/translis/accounts/${account.id}/signature`, { method: 'POST', body: form });
+      await showSignature();
+      await onSigned(`The signature for ${account.fullName} has been kept.`);
+    } catch (e) { onError(errorText(e)); }
+    finally { setUploading(false); if (picker.current) picker.current.value = ''; }
+  }
+
+  const changed = authorises !== account.mayAuthorise || designation.trim() !== (account.designation ?? '');
+
+  return (
+    <div className="card">
+      <div className="section-head"><h3>Authorisation for {account.fullName}</h3></div>
+      <p className="hint" style={{ marginTop: 0 }}>
+        An account that may authorise reports signs each report it prints from the print window.
+        The report carries its signature, its name and the designation entered here.
+      </p>
+      <div className="cx-rows">
+        <Row label="Reports">
+          <label className="mw-switch">
+            <input type="checkbox" checked={authorises} onChange={e => setAuthorises(e.target.checked)} />
+            <span>May authorise reports</span>
+          </label>
+        </Row>
+        <Row label="Designation">
+          <TextField value={designation} onValue={setDesignation} placeholder="For example, Medical Laboratory Scientist" />
+        </Row>
+        <Row label="Signature">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            {image
+              ? <span className="sig-preview" style={{ padding: 6 }}><img src={image} alt={`Signature of ${account.fullName}`} style={{ maxHeight: 56 }} /></span>
+              : <span className="muted">No signature on file.</span>}
+            <input ref={picker} type="file" accept="image/*" style={{ display: 'none' }}
+              onChange={e => void upload(e.target.files?.[0] ?? null)} />
+            <button className="secondary" disabled={uploading} onClick={() => picker.current?.click()}>
+              <Upload size={14} /> {uploading ? 'Uploading…' : image ? 'Replace signature' : 'Upload signature'}
+            </button>
+          </span>
+        </Row>
+      </div>
+      <div className="cx-actions">
+        <button className="primary" disabled={busy || !changed}
+          onClick={() => void onSave({ mayAuthorise: authorises, designation: designation.trim() },
+            `${account.fullName} ${authorises ? 'may authorise reports' : 'may not authorise reports'}.`)}>
+          Save
+        </button>
+        <button className="secondary" onClick={onClose}>Close</button>
+      </div>
+    </div>
+  );
 }
 
 /* ============================================================================

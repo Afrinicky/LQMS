@@ -32,7 +32,11 @@ export function hasWindowFrame(): boolean {
 
 const MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || '');
 
-export default function TitleBar() {
+/**
+ * `name` is what the bar calls the window. The print window passes its own and
+ * leaves out the menu, which acts on the main window.
+ */
+export default function TitleBar({ name = 'TransLis', menu = true }: { name?: string; menu?: boolean } = {}) {
   const api = controls();
   const [maximised, setMaximised] = useState(false);
 
@@ -44,17 +48,19 @@ export default function TitleBar() {
 
   return (
     <div className="titlebar">
-      <button type="button" className="tb-menu" aria-label="Menu" title="Menu"
-        onClick={event => {
-          const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-          void api.menu({ x: box.left, y: box.bottom });
-        }}>
-        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-          <path d="M2.5 4h9M2.5 7h9M2.5 10h9" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-        </svg>
-      </button>
-      <div className="titlebar-drag">
-        <span className="titlebar-name">TransLis</span>
+      {menu && (
+        <button type="button" className="tb-menu" aria-label="Menu" title="Menu"
+          onClick={event => {
+            const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+            void api.menu({ x: box.left, y: box.bottom });
+          }}>
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+            <path d="M2.5 4h9M2.5 7h9M2.5 10h9" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          </svg>
+        </button>
+      )}
+      <div className={`titlebar-drag${menu ? '' : ' no-menu'}`}>
+        <span className="titlebar-name">{name}</span>
       </div>
       {!MAC && (
         <div className="titlebar-controls">

@@ -15,6 +15,7 @@
  */
 import { meshFetch, meshHeaders, meshSettings, MESH_MAX_ATTEMPTS } from './mesh.js';
 import { recordTransmission } from './instrumentBridge/intake.js';
+import { keepGraphs } from './instrumentBridge/graphics.js';
 
 /** The same intake every road in uses, named locally for what it does here. */
 const recordHere = (db: DB, intake: any) => recordTransmission(db, { linkId: null, forwardStatus: 'not_required', ...intake });
@@ -222,6 +223,8 @@ export async function pullFromMother(
         });
         db.prepare("UPDATE instrument_messages SET mesh_origin = ?, mesh_status = 'received' WHERE id = ?")
           .run(String(transmission?.meshOrigin ?? 'the mother').slice(0, 80), id);
+        // The graphs the mother holds for it, so this host's report shows them too.
+        keepGraphs(db, id, transmission?.graphs);
         stored++;
       } catch { /* one that will not store must not stop the rest */ }
     }

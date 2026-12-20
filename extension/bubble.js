@@ -1305,8 +1305,6 @@
   border: 1px solid #CBD5E1; border-radius: 8px; background: #fff; }
 .needrow select:focus { outline: 2px solid #2DB7B2; outline-offset: 1px; border-color: #2DB7B2; }
 .needrow.wide input, .needrow.wide select { width: 172px; }
-/* What a report is not printed without, asked for when Print is pressed. */
-.asks { border-left: 3px solid #D97706; }
 .btn.small { padding: 6px 10px; font-size: 11.5px; border-radius: 8px; }
 /* Correcting the patient's age or sex: a quiet text button on the row it corrects. */
 .row .fix { margin-left: auto; flex: 0 0 auto; background: none; border: 0; padding: 0 2px; cursor: pointer;
@@ -1362,6 +1360,12 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
 .lvhd select { flex: 1; font: inherit; font-size: 12px; padding: 6px 8px; border-radius: 8px;
   border: 1px solid #CBD5E1; background: #fff; color: #16202E; }
 .lvstate { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: #64748B; }
+/* The print window, for a result on the analyser chosen here. */
+.lvprint { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px;
+  padding: 0; border-radius: 8px; border: 1px solid #CBD5E1; background: #fff; color: #1B3A6B; cursor: pointer; }
+.lvprint:hover:not(:disabled) { background: #EEF3FB; }
+.lvprint:disabled { opacity: .45; cursor: default; }
+.lvprint.working svg { animation: pulse 1.1s ease-in-out infinite; }
 .feed { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none;
   max-height: 46vh; overflow-y: auto; }
 .feed li { display: flex; gap: 8px; font-size: 11.5px; line-height: 1.5; padding: 7px 9px;
@@ -1418,9 +1422,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     standBy: null,
     /** What SECHLIMS called the last refusal, when it refused. */
     errorCode: null,
-    /** A print waiting on patient details nobody holds: which, what has been typed, and any refusal. */
-    asking: null,
-    /** The report is on its way to the print dialog. */
+    /** The print window is being opened. */
     printing: false,
     /** A patient detail is being kept with the result. */
     saving: false,
@@ -1527,8 +1529,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     // on the host was the earlier behaviour and the wrong one: the browser's
     // own session is not the extension's, so the tab landed on a login page.
     elements.live.addEventListener('click', event => { event.stopPropagation(); void toggleLive(); });
-    // This result as the laboratory report, printed over the form. Shown only
-    // to somebody who may print reports.
+    // The print window, on this result. Shown only to somebody who may print reports.
     elements.print.addEventListener('click', event => { event.stopPropagation(); void printReport(); });
     elements.min.addEventListener('click', event => {
       event.stopPropagation();
@@ -1814,33 +1815,25 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
   }
 
   /* ==========================================================================
-     The report, and the patient details it is not printed without
+     The report
      --------------------------------------------------------------------------
-     The printer in the header prints this result as the laboratory report,
-     each examination on a page of its own, over the form and without leaving
-     it. A report is not printed without the patient's name, identifier, age
-     and sex: where nobody holds one of them it is asked for when Print is
-     pressed, and kept with the result so it is never asked for again.
+     The printer in the header opens the print window on this result: a
+     window of the host's own, where the details a report needs are
+     completed, the report is authorised and commented on, and it is printed.
+     What the form says about the patient and the specimen goes with it, so
+     the window shows the result as the form does. Where the form matches no
+     transmission, the window opens on its list, to find the result there.
+     Filling never waits on any of it.
 
-     An age or sex entered here, whether asked for, supplied to a calculation
-     or corrected, is kept with the transmission exactly as one entered under
-     Result Reports is. The calculations are worked out again at once, and a
-     form already populated has the calculated boxes this panel filled brought
-     up to date. Filling never waits on any of it.
+     An age or sex entered here, supplied to a calculation or corrected, is
+     kept with the transmission exactly as one entered under Result Reports
+     is. The calculations are worked out again at once, and a form already
+     populated has the calculated boxes this panel filled brought up to date.
      ======================================================================= */
-  const DETAIL_LABELS = { patientName: 'Patient name', patientId: 'Patient ID', age: 'Age', sex: 'Sex' };
-  const DETAIL_WORDS = { patientName: 'patient name', patientId: 'patient ID', age: 'age', sex: 'sex' };
-
   /** The transmission the panel is showing: the one chosen, or the first. */
   function chosenTransmission() {
     const offered = state.verdict?.transmissions || [];
     return offered.find(t => String(t.id) === String(state.chosenId)) ?? offered[0] ?? null;
-  }
-
-  /** "age and sex", "patient ID, age or sex". */
-  function detailsPhrase(fields, joiner) {
-    const words = fields.map(field => DETAIL_WORDS[field] || field);
-    return words.length > 1 ? `${words.slice(0, -1).join(', ')} ${joiner} ${words[words.length - 1]}` : (words[0] || '');
   }
 
   /** A box for one patient detail. */
@@ -1864,84 +1857,27 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     button.classList.toggle('hidden', !offered);
     if (!offered) return;
     const ready = Boolean(verdict.mayFill && chosenTransmission());
-    button.disabled = !ready || state.printing || state.saving;
+    button.disabled = state.printing || state.saving;
     button.classList.toggle('working', state.printing);
-    const title = state.printing ? 'Preparing the report'
-      : ready ? 'Print the report'
-      : 'The report can be printed once this form matches a transmission';
+    const title = state.printing ? 'Opening the print window' : ready ? 'Print the report' : 'Print a report';
     button.title = title;
     button.setAttribute('aria-label', title);
   }
 
-  /** The details a print is waiting for, asked for in one card. */
-  function askBlock() {
-    const asking = state.asking;
-    if (!asking) return '';
-    const sample = chosenTransmission()?.sampleId || state.verdict?.matchedOn?.value || '';
-    const one = asking.missing.length === 1;
-    const rows = asking.missing.map(field => `
-      <label class="needrow wide"><span>${escapeHtml(DETAIL_LABELS[field] || field)}</span>
-        ${detailInput(field, asking.values[field] ?? '', 'data-ask-field')}</label>`).join('');
-    return `<div class="card asks" role="group" aria-label="Details needed before printing">
-      <div class="row"><span>Before printing</span><strong>${sample ? `Sample ${escapeHtml(sample)}` : 'This result'}</strong></div>
-      <p class="msg">It has no ${escapeHtml(detailsPhrase(asking.missing, 'or'))} on record. Enter ${one ? 'it' : 'them'} to print the report.</p>
-      ${rows}
-      ${asking.error ? `<p class="msg err">${escapeHtml(asking.error)}</p>` : ''}
-      <small class="hint">Kept with this result and marked on the report as entered by hand.</small>
-      <div class="pair">
-        <button class="btn small" data-ask="print" ${state.saving || state.printing ? 'disabled' : ''}>${state.saving ? 'Saving…' : 'Save and print'}</button>
-        <button class="btn small ghost" data-ask="cancel">Cancel</button>
-      </div>
-    </div>`;
-  }
-
+  /** Open the print window: on this result where the form matches one, and on the list where it does not. */
   async function printReport() {
-    if (state.printing || state.saving || !state.adapter || !state.verdict?.mayFill || !state.verdict?.mayPrint) return;
-    const chosen = chosenTransmission();
-    if (!chosen) return;
+    if (state.printing || state.saving || !state.adapter || !state.verdict?.mayPrint) return;
+    const chosen = state.verdict.mayFill ? chosenTransmission() : null;
+    const request = chosen
+      ? { messageId: chosen.id, linkId: chosen.linkId ?? null, ...pageDetails(), confirmedExtremes: state.confirmedExtremes }
+      : { linkId: state.verdict.transmissions?.[0]?.linkId ?? null };
+    state.printing = true;
     state.error = null;
-    state.notice = null;
-    const missing = chosen.kind === 'control' ? [] : (state.verdict.printNeeds || []);
-    if (missing.length) {
-      state.asking = { missing, values: {}, error: null };
-      // Folded to its bar, the question would be asked where nobody can see it.
-      elements.panelEl?.classList.remove('min');
-      if (elements.min) elements.min.title = 'Minimise';
-      render();
-      requestAnimationFrame(() => elements.body?.querySelector('[data-ask-field]')?.focus());
-      return;
-    }
-    state.asking = null;
-    await sendToPrint(chosen);
-  }
-
-  /** Keep what was typed into the card, ask again, then print. */
-  async function askAndPrint() {
-    const asking = state.asking;
-    if (!asking || state.saving || state.printing) return;
-    const values = {};
-    for (const field of asking.missing) values[field] = String(asking.values[field] ?? '').trim();
-    const empty = asking.missing.filter(field => !values[field]);
-    if (empty.length) { asking.error = `Enter the ${detailsPhrase(empty, 'and')}.`; render(); return; }
-    asking.error = null;
-    const kept = await keepDetails(values);
-    if (!kept.ok) {
-      if (state.asking) state.asking.error = kept.error;
-      render();
-      return;
-    }
-    await afterDetailsChanged();
-    // Whatever still stands in the way is what the host now says.
-    const still = state.verdict?.printNeeds || [];
-    if (still.length) {
-      state.asking = { missing: still, values: {}, error: `The ${detailsPhrase(still, 'and')} ${still.length === 1 ? 'is' : 'are'} still needed.` };
-      render();
-      return;
-    }
-    state.asking = null;
-    const chosen = chosenTransmission();
-    if (chosen) await sendToPrint(chosen);
-    else render();
+    render();
+    const answer = await ask('openPrintWindow', request);
+    state.printing = false;
+    if (!answer.ok) state.error = `The print window did not open. ${answer.error}`;
+    render();
   }
 
   /** What the form itself says about the patient and the specimen, so the report says the same. */
@@ -1957,70 +1893,6 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         collectionLocation: found.collectionLocation ?? null,
       },
     };
-  }
-
-  async function sendToPrint(chosen) {
-    state.printing = true;
-    state.error = null;
-    render();
-    const answer = await ask('reportHtml', {
-      messageId: chosen.id,
-      ...pageDetails(),
-      confirmedExtremes: state.confirmedExtremes,
-    });
-    const outcome = answer.ok ? await printFrame(answer.data.key) : { ok: false, reason: answer.error };
-    state.printing = false;
-    if (!outcome.ok) state.error = `The report was not printed. ${outcome.reason}`;
-    render();
-  }
-
-  /**
-   * Print a report the worker is holding, from the extension's own page.
-   *
-   * The page is put inside the form, out of sight, and prints itself: the
-   * browser's print dialog opens over the form, and the page is taken away
-   * again once the dialog closes. Nothing navigates and no tab opens. The
-   * page answers only with the key it was given, so nothing else on the form
-   * can pass for it.
-   */
-  function printFrame(key) {
-    return new Promise(resolve => {
-      if (!shadow) { resolve({ ok: false, reason: 'The panel is no longer on this page.' }); return; }
-      const page = new URL(chrome.runtime.getURL('print.html'));
-      const frame = document.createElement('iframe');
-      frame.setAttribute('aria-hidden', 'true');
-      frame.tabIndex = -1;
-      // Laid out at a sheet's width, so a page can be measured, and kept off the screen.
-      frame.style.cssText = 'position: fixed; left: -12000px; top: 0; width: 900px; height: 1300px;'
-        + ' border: 0; opacity: 0; pointer-events: none;';
-      let settled = false;
-      let timer = null;
-      const listen = event => {
-        const data = event.data;
-        if (event.origin !== page.origin || !data || data.key !== key) return;
-        // The dialog is opening, and it stays open for as long as it takes.
-        if (data.sechlimsPrint === 'printing') clearTimeout(timer);
-        else if (data.sechlimsPrint === 'done') finish({ ok: true });
-        else if (data.sechlimsPrint === 'failed') finish({ ok: false, reason: data.reason || 'The print page could not print it.' });
-      };
-      const finish = outcome => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        window.removeEventListener('message', listen);
-        // A moment's grace, so the page is not taken away under a closing dialog.
-        setTimeout(() => frame.remove(), 1_000);
-        resolve(outcome);
-      };
-      window.addEventListener('message', listen);
-      // A page that never answers is one the browser would not open.
-      timer = setTimeout(() => finish({
-        ok: false, reason: 'The print page did not open. Reload this page and press Print again.',
-      }), 15_000);
-      page.hash = new URLSearchParams({ key, origin: location.origin }).toString();
-      frame.src = page.href;
-      shadow.appendChild(frame);
-    });
   }
 
   /**
@@ -2201,7 +2073,6 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
 
   /** Another sample, or another page: nothing about the last one carries over. */
   function forgetSample() {
-    state.asking = null;
     state.correcting = null;
     state.typedDetails = {};
     state.populated = false;
@@ -2288,6 +2159,11 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
   let liveCursor = 0;
   let liveLinkId = '';
   let liveRows = [];
+  /** The chosen link as the host last described it. */
+  let liveLink = null;
+  /** The print window is being opened from here, or did not open. */
+  let livePrinting = false;
+  let liveError = null;
 
   async function toggleLive() {
     const showing = !elements.liveWrap.classList.contains('hidden');
@@ -2312,6 +2188,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     const fromHere = state.verdict?.transmissions?.[0]?.linkId;
     liveLinkId = String(fromHere && liveRows.some(r => r.id === fromHere) ? fromHere : liveRows[0].id);
     liveCursor = 0;
+    liveLink = null;
+    liveError = null;
     renderLive([], null);
     await pollLive();
     liveTimer = setInterval(() => { void pollLive(); }, 2500);
@@ -2328,6 +2206,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     const answer = await ask('liveEvents', { linkId: liveLinkId, after: liveCursor });
     if (!answer.ok) { renderLive([], null, answer.error); return; }
     liveCursor = answer.data.cursor ?? liveCursor;
+    liveLink = answer.data.link ?? liveLink;
     renderLive(answer.data.events ?? [], answer.data.link, null, true);
   }
 
@@ -2350,18 +2229,41 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
             <li class="${liveTone(event.level)}"><b>${escapeHtml(String(event.at ?? '').slice(11, 19) || '--:--:--')}</b>
             <span>${escapeHtml(event.text)}</span></li>`).join('')}</ul>`;
 
+    // Hidden only where the host has said this person may not print reports.
+    const printable = !(state.verdict && !state.verdict.mayPrint);
+    const printTitle = livePrinting ? 'Opening the print window' : 'Print a result from this analyser';
     elements.liveWrap.innerHTML = `
       <div class="lvhd">
         <select class="lvpick" aria-label="Analyser">${options}</select>
         <span class="lvstate">${escapeHtml(link?.state ? String(link.state) : 'live')}</span>
+        ${printable ? `<button class="lvprint${livePrinting ? ' working' : ''}" title="${printTitle}" aria-label="${printTitle}"${livePrinting ? ' disabled' : ''}>${PRINT}</button>` : ''}
       </div>
+      ${liveError ? `<div class="msg err">${escapeHtml(liveError)}</div>` : ''}
       ${body}`;
     elements.liveWrap.querySelector('.lvpick')?.addEventListener('change', event => {
       liveLinkId = event.target.value;
       liveCursor = 0;
+      liveLink = null;
+      liveError = null;
       seenEvents.length = 0;
       void pollLive();
     });
+    elements.liveWrap.querySelector('.lvprint')?.addEventListener('click', event => {
+      event.stopPropagation();
+      void printFromLive();
+    });
+  }
+
+  /** The print window, on the list of results from the analyser chosen in the live panel. */
+  async function printFromLive() {
+    if (livePrinting) return;
+    livePrinting = true;
+    liveError = null;
+    renderLive([], liveLink, null, true);
+    const answer = await ask('openPrintWindow', { linkId: Number(liveLinkId) || null });
+    livePrinting = false;
+    if (!answer.ok) liveError = `The print window did not open. ${answer.error}`;
+    renderLive([], liveLink, null, true);
   }
 
   function liveTone(level) {
@@ -2426,7 +2328,6 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     </div>`);
 
     if (state.error) parts.push(`<p class="msg crit">${escapeHtml(state.error)}</p>`);
-    parts.push(askBlock());
 
     if (state.mismatch) {
       const column = (title, items) => `<div class="col"><h5>${title}</h5><ul>${
@@ -2469,7 +2370,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
      * it, which it now is as soon as a detail is entered.
      */
     const focused = shadow?.activeElement;
-    const focusKey = focused && ['data-need', 'data-keep', 'data-ask-field', 'data-fix-field']
+    const focusKey = focused && ['data-need', 'data-keep', 'data-fix-field']
       .map(name => (focused.getAttribute?.(name) ? `[${name}="${focused.getAttribute(name)}"]` : null))
       .find(Boolean);
     elements.body.innerHTML = parts.join('\n');
@@ -2491,21 +2392,6 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       box.addEventListener('input', event => { state.typedDetails[field] = event.target.value; });
       box.addEventListener('change', event => { void keepTyped(field, event.target.value); });
     }
-    // The details a print is waiting for.
-    for (const box of elements.body.querySelectorAll('[data-ask-field]')) {
-      const field = box.getAttribute('data-ask-field');
-      const hold = event => { if (state.asking) state.asking.values[field] = event.target.value; };
-      box.addEventListener('input', hold);
-      box.addEventListener('change', hold);
-      box.addEventListener('keydown', event => {
-        if (event.key !== 'Enter') return;
-        event.preventDefault();
-        event.stopPropagation();
-        void askAndPrint();
-      });
-    }
-    elements.body.querySelector('[data-ask="print"]')?.addEventListener('click', () => { void askAndPrint(); });
-    elements.body.querySelector('[data-ask="cancel"]')?.addEventListener('click', () => { state.asking = null; render(); });
     // Correcting the age or sex.
     elements.body.querySelector('[data-fix="open"]')?.addEventListener('click', () => openCorrection());
     for (const box of elements.body.querySelectorAll('[data-fix-field]')) {
@@ -2540,7 +2426,6 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     }
     elements.body.querySelector('.pick')?.addEventListener('change', event => {
       state.chosenId = event.target.value;
-      state.asking = null;
       state.correcting = null;
       // Its own patient, calculations and report, asked for at once.
       void refresh({ force: true });

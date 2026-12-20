@@ -51,17 +51,24 @@ it. Press **Populate results**, then review and save the form as usual.
 
 ### Printing the report
 
-The printer beside the live transmissions button prints the verified result as
-the laboratory report, each examination on a page of its own, over the form and
-without leaving it. It is shown to those who may print reports. The report is
-not printed without the patient's name, identifier, age and sex: where nobody
-holds one of them, the panel asks for it when the button is pressed.
+The printer beside the live transmissions button opens the print window on the
+verified result, signed in as the person signed in to the extension. The patient
+and specimen details the form shows go with it. In the window the details a
+report needs are completed, the report is authorised and commented on, and it is
+printed, each examination on a page of its own. Where the form matches no
+transmission, the window opens on its list of results. The live transmissions
+panel has a printer of its own, which opens the window on the results from the
+analyser chosen there. Both are shown to those who may print reports.
 
-An age or sex entered in the panel, whether asked for, supplied to a
-calculation or corrected on the patient line, is kept with the result and
-recorded in the audit trail. The calculations are worked out again at once,
-and on a form already populated the calculated boxes the panel filled are
-rewritten; a box somebody has typed into is left alone.
+The sign-in is handed to the window as a code that is good once and for a
+minute, carried after the `#` of the address, so no credential is written into
+an address the host receives or keeps.
+
+An age or sex entered in the panel, supplied to a calculation or corrected on
+the patient line, is kept with the result and recorded in the audit trail. The
+calculations are worked out again at once, and on a form already populated the
+calculated boxes the panel filled are rewritten; a box somebody has typed into
+is left alone.
 
 ### Many tabs, one sign-in
 
@@ -129,6 +136,5 @@ stored **inactive** until an administrator reviews it.
 | `background.js` | The only part that holds credentials and talks to SECHLIMS |
 | `bubble.js` | The floating bubble, injected on allowed sites |
 | `capture.js` | The capture tool, run on demand from the toolbar |
-| `print.html`, `print.js` | The page that prints a report over the form |
 | `popup.*`, `options.*` | Connection, enrolment and site permissions |
 | `config.js` | The host address, written in when the package is downloaded |

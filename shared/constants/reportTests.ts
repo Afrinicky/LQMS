@@ -28,13 +28,23 @@ export interface ReportTest {
   members: string[];
   /** The calculated parameters reported with this examination, by name. */
   calculated: string[];
+  /**
+   * Print the analyser's graphs on this examination's page. A graph prints
+   * only where the analyser's link keeps graphs as well.
+   */
+  graphs: boolean;
+  /** Printed beneath the results on every report of this examination. */
+  interpretation: string;
+  /** The method printed beneath a parameter's name, by parameter. */
+  memberMethods: Record<string, string>;
   sortOrder: number;
   isActive: boolean;
   /** Shipped with the system. Can be changed or switched off, not removed. */
   isBuiltIn: boolean;
 }
 
-export type ReportTestDefinition = Pick<ReportTest, 'testCode' | 'name' | 'specimen' | 'method' | 'members' | 'calculated' | 'sortOrder'>;
+export type ReportTestDefinition = Pick<ReportTest, 'testCode' | 'name' | 'specimen' | 'method' | 'members' | 'calculated' | 'sortOrder'>
+  & { graphs?: boolean };
 
 /**
  * The starting definitions.
@@ -57,6 +67,7 @@ export const DEFAULT_REPORT_TESTS: ReportTestDefinition[] = [
       'IG#', 'IG%', 'NRBC#', 'NRBC%',
     ],
     calculated: [],
+    graphs: true,
     sortOrder: 10,
   },
   {

@@ -20,11 +20,12 @@
 export const PAPER_SIZES = ['A4', 'Letter', 'A5'] as const;
 export type PaperSize = (typeof PAPER_SIZES)[number];
 
-export const HEADER_STYLES = ['centred', 'left', 'banded', 'minimal'] as const;
+export const HEADER_STYLES = ['letterhead', 'centred', 'left', 'banded', 'minimal'] as const;
 export type HeaderStyle = (typeof HEADER_STYLES)[number];
 
 export const HEADER_STYLE_LABELS: Record<HeaderStyle, string> = {
-  centred: 'Centred — crest left, titles centred',
+  letterhead: 'Letterhead — crest and name on the left, contacts on the right, a coloured band beneath',
+  centred: 'Centred — crest left, titles centred, as the analyser printout',
   left: 'Left aligned — crest and titles on the left',
   banded: 'Banded — titles reversed out of a coloured band',
   minimal: 'Minimal — one rule, no crest',
@@ -90,22 +91,53 @@ export interface ReportTemplate {
   showLogo: boolean;
   showFlagLegend: boolean;
   showInstrumentMessages: boolean;
-  /**
-   * Print the analyser's scattergrams and histograms.
-   *
-   * Only ever draws a channel that actually carried a picture, so switching it
-   * on costs nothing on an analyser that is not configured to transmit them.
+  /*
+   * The analyser's graphs are not switched here. They print on the reports of
+   * an examination whose graphs are switched on under Tests, from an analyser
+   * whose link keeps them.
    */
-  showScattergrams: boolean;
   showSignature: boolean;
   signatureLine: string;
   showDeliveryState: boolean;
   /** Print the sex or age band a range was set for, beside the range. */
   showRangePopulation: boolean;
+  /** The sample number as a barcode. */
+  showBarcode: boolean;
+  /** A QR code that opens this report on a signed-in device in the laboratory. */
+  showQr: boolean;
+  /** The crest, faint, behind the results. */
+  showCrestWatermark: boolean;
+  /** The method beneath each parameter's name, as set under Tests. */
+  showMethods: boolean;
+  /** The examination's interpretation, as set under Tests. */
+  showInterpretation: boolean;
+  /** The comment written on this report. */
+  showComment: boolean;
+  showEndOfReport: boolean;
+  /** The lines saying when and by whom it was printed, and where the result came from. */
+  showProvenance: boolean;
   watermark: string;
   disclaimer: string;
   isDefault?: boolean;
 }
+
+/** The switches under Design, in the order they are offered, with their labels. */
+export const REPORT_SWITCHES: Array<{ key: keyof ReportTemplate; label: string }> = [
+  { key: 'showLogo', label: 'Crest in the heading' },
+  { key: 'showCrestWatermark', label: 'Crest behind the results' },
+  { key: 'showBarcode', label: 'Sample number as a barcode' },
+  { key: 'showQr', label: 'QR code that opens the report' },
+  { key: 'showMethods', label: 'Method beneath each parameter' },
+  { key: 'showFlagLegend', label: 'Flag legend' },
+  { key: 'showInstrumentMessages', label: 'Analyser messages' },
+  { key: 'showInterpretation', label: 'Interpretation' },
+  { key: 'showComment', label: 'Comment' },
+  { key: 'showSignature', label: 'Authorisation and signature' },
+  { key: 'showEndOfReport', label: 'End of report' },
+  { key: 'showProvenance', label: 'When printed, and where the result came from' },
+  { key: 'showDeliveryState', label: 'Delivery state' },
+  { key: 'showRangePopulation', label: 'Say who a range was set for' },
+];
 
 /**
  * The template a laboratory gets before it has configured one.
@@ -122,12 +154,12 @@ export const DEFAULT_TEMPLATE: ReportTemplate = {
   addressLine: '',
   contactLine: '',
   reportTitle: '',
-  footerText: 'Results relate only to the sample received. Reviewed and authorised before release.',
+  footerText: 'Results relate only to the sample received.',
   logoDataUri: null,
   accentColour: '#1B3A6B',
   textColour: '#111827',
-  headerStyle: 'centred',
-  font: 'serif',
+  headerStyle: 'letterhead',
+  font: 'sans',
   paper: 'A4',
   density: 'comfortable',
   marginMm: 13,
@@ -135,11 +167,18 @@ export const DEFAULT_TEMPLATE: ReportTemplate = {
   showLogo: true,
   showFlagLegend: true,
   showInstrumentMessages: true,
-  showScattergrams: false,
   showSignature: true,
   signatureLine: 'Authorised by',
   showDeliveryState: false,
   showRangePopulation: false,
+  showBarcode: true,
+  showQr: true,
+  showCrestWatermark: true,
+  showMethods: true,
+  showInterpretation: true,
+  showComment: true,
+  showEndOfReport: true,
+  showProvenance: true,
   watermark: '',
   disclaimer: '',
   isDefault: true,

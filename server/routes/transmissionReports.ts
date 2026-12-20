@@ -11,6 +11,11 @@
  *   GET/PUT/POST /transmission-reports/templates   how the report looks
  *   GET/POST/PUT/DELETE /transmission-reports/tests   the examinations a report is laid out by
  *   GET/PUT /transmission-reports/:id/patient   patient details entered by hand
+ *   GET  /transmission-reports/qr/:token   the report a printed QR code names
+ *   GET  /transmission-reports/authoriser   whether the person signed in may authorise, and as whom
+ *   GET/POST /transmission-reports/:id/release   a report's authorisation, and authorising it
+ *   PUT  /transmission-reports/:id/comments   the authoriser's comment on one examination
+ *   POST /transmission-reports/:id/prepare   everything the print window shows about one report
  *
  * PDF is the browser's own print-to-PDF, as everywhere else in SECHLIMS. Word
  * is built from the same HTML by the same builder the document library uses,
@@ -45,6 +50,12 @@ import {
   calculatedChoices, createTest, loadTests, parameterChoices, removeTest, testById, testPayload, updateTest,
 } from '../services/reportTests.js';
 import { describeMissing, detailsPayload, saveKeptDetails } from '../services/reportPatients.js';
+import { ensureQrForEntity } from '../services/qrService.js';
+import {
+  AUTHORISE_ACTION, authoriseReport, lastWithdrawal, mayAuthorise, noSignatureMessage, reportComments,
+  saveComment, signerFor, withdrawRelease,
+} from '../services/reportRelease.js';
+import { SignatureRequiredError } from '../services/signatureService.js';
 import type { DemographicInput, SpecimenDetails } from '../../shared/constants/patientContext.js';
 
 const F = 'analyser_middleware.reports';
@@ -85,6 +96,46 @@ function printedBy(req: any): string | null {
     const row = getDb().prepare('SELECT full_name FROM users WHERE id = ?').get(req.user.id) as any;
     return String(row?.full_name ?? '').trim() || req.user.username || null;
   } catch { return req.user.username ?? null; }
+}
+
+/**
+ * This host, as the device printing reached it.
+ *
+ * A browser on the host machine reaches it at 127.0.0.1, which no other
+ * device can open. Where the host also answers the network, its network
+ * address is used instead. A host that answers this machine only keeps the
+ * loopback address, and its codes open on this machine only.
+ */
+function hostBase(req: any): string {
+  const scheme = req.protocol === 'https' ? 'https' : 'http';
+  const given = String(req.get?.('host') ?? '').trim();
+  if (given && !/^(127\.|localhost(:|$)|\[::1\])/i.test(given)) return `${scheme}://${given}`;
+  let bound: { address?: string; port?: number } | null = null;
+  try {
+    const address = req.socket?.server?.address?.();
+    if (address && typeof address === 'object') bound = address;
+  } catch { /* the listening address is not available on this connection */ }
+  const port = bound?.port ?? (Number(given.split(':').pop()) || null);
+  if (bound?.address === '0.0.0.0' || bound?.address === '::') {
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const entry of list ?? []) {
+        if (String(entry.family) !== 'IPv4' && String(entry.family) !== '4') continue;
+        if (entry.internal || /^169\.254\./.test(entry.address)) continue;
+        return `${scheme}://${entry.address}${port ? `:${port}` : ''}`;
+      }
+    }
+  }
+  return `${scheme}://${given || `127.0.0.1${port ? `:${port}` : ''}`}`;
+}
+
+/**
+ * The address a report's QR code opens. It carries a token and nothing else:
+ * a device must be signed in to this host to see the report it names.
+ */
+function reportLink(req: any, id: number): string | null {
+  try {
+    return `${hostBase(req)}/r/${ensureQrForEntity('lab_report', id, req.user?.id ?? null).token}`;
+  } catch { return null; }
 }
 
 /**
@@ -137,8 +188,55 @@ function patientAnswer(report: NonNullable<ReturnType<typeof collectReport>>) {
     transmitted: {
       patientId: report.demographics.patientId, patientName: report.demographics.patientName,
       sex: report.demographics.sex, birthDate: report.demographics.birthDate, age: report.demographics.age,
+      ward: report.demographics.ward ?? null, doctor: report.demographics.doctor ?? null,
     },
     pages: report.sections.map(section => ({ testCode: section.testCode, name: section.name, rows: section.rows.length })),
+  };
+}
+
+/**
+ * One report as the print window shows it. Each examination is listed once,
+ * however many pages it takes, with its comment, its interpretation and how
+ * many of its graphs have arrived.
+ */
+function prepared(db: any, report: NonNullable<ReturnType<typeof collectReport>>) {
+  const examinations: Array<{
+    testCode: string; name: string; other: boolean; pages: number; rows: number;
+    interpretation: string | null; graphs: boolean; frames: number; pictures: number;
+    comment: { text: string; writtenBy: string | null; writtenAt: string | null } | null;
+  }> = [];
+  for (const section of report.sections) {
+    let entry = examinations.find(item => item.testCode === section.testCode);
+    if (!entry) {
+      const comment = report.comments[section.testCode] ?? null;
+      entry = {
+        testCode: section.testCode, name: section.name, other: section.other, pages: 0, rows: 0,
+        interpretation: section.interpretation, graphs: section.graphs, frames: 0, pictures: 0,
+        comment: comment ? { text: comment.text, writtenBy: comment.writtenBy, writtenAt: comment.writtenAt } : null,
+      };
+      examinations.push(entry);
+    }
+    entry.pages += 1;
+    entry.rows += section.rows.length;
+    entry.frames += section.frames.length;
+    entry.pictures += section.frames.filter(frame => frame.image).length;
+  }
+  return {
+    ...patientAnswer(report),
+    lotNumber: report.lotNumber,
+    receivedAt: report.receivedAt,
+    runAt: report.runAt,
+    analyser: report.linkName ?? report.equipmentName ?? report.instrumentName ?? null,
+    specimen: {
+      collectedAt: report.specimen.collectedAt,
+      ward: report.specimen.ward,
+      doctor: report.specimen.doctor,
+      sources: report.specimen.sources,
+    },
+    graphsKept: report.graphsKept,
+    examinations,
+    release: report.release ? { ...report.release, signature: null } : null,
+    withdrawal: lastWithdrawal(db, report.id),
   };
 }
 
@@ -174,7 +272,9 @@ export function transmissionReportRoutes() {
     const rows = db.prepare(`SELECT m.id, m.sample_id, m.lot_number, m.kind, m.received_at, m.instrument_run_at,
           m.instrument_name, m.result_count, l.name AS link_name, e.name AS equipment_name, s.name AS section_name,
           x.status AS mw_status,
-          (SELECT COUNT(*) FROM mw_deliveries d WHERE d.message_id = x.id AND d.state = 'delivered') AS delivered
+          (SELECT COUNT(*) FROM mw_deliveries d WHERE d.message_id = x.id AND d.state = 'delivered') AS delivered,
+          (SELECT COUNT(*) FROM rf_report_releases r
+            WHERE r.instrument_message_id = m.id AND r.withdrawn_at IS NULL) AS authorised
         FROM instrument_messages m
         LEFT JOIN instrument_links l ON l.id = m.link_id
         LEFT JOIN equipment_items e ON e.id = l.equipment_id
@@ -236,8 +336,8 @@ export function transmissionReportRoutes() {
       logoDataUri: logo && /^data:image\/(png|jpeg|jpg|gif|svg\+xml);base64,/i.test(logo) && logo.length < 900_000 ? logo : null,
       accentColour: /^#[0-9a-fA-F]{6}$/.test(String(body?.accentColour ?? '')) ? String(body.accentColour) : DEFAULT_TEMPLATE.accentColour,
       textColour: /^#[0-9a-fA-F]{6}$/.test(String(body?.textColour ?? '')) ? String(body.textColour) : DEFAULT_TEMPLATE.textColour,
-      headerStyle: oneOf(body?.headerStyle, HEADER_STYLES, 'centred'),
-      font: oneOf(body?.font, FONT_CHOICES.map(f => f.key) as unknown as readonly string[], 'serif'),
+      headerStyle: oneOf(body?.headerStyle, HEADER_STYLES, 'letterhead'),
+      font: oneOf(body?.font, FONT_CHOICES.map(f => f.key) as unknown as readonly string[], 'sans'),
       paper: oneOf(body?.paper, PAPER_SIZES, 'A4'),
       density: oneOf(body?.density, DENSITIES, 'comfortable'),
       marginMm: Math.min(30, Math.max(5, Number(body?.marginMm ?? 13) || 13)),
@@ -245,11 +345,19 @@ export function transmissionReportRoutes() {
       showLogo: body?.showLogo === false ? 0 : 1,
       showFlagLegend: body?.showFlagLegend === false ? 0 : 1,
       showInstrumentMessages: body?.showInstrumentMessages === false ? 0 : 1,
-      showScattergrams: body?.showScattergrams === true ? 1 : 0,
       showSignature: body?.showSignature === false ? 0 : 1,
       signatureLine: text(body?.signatureLine, 80) ?? 'Authorised by',
       showDeliveryState: body?.showDeliveryState ? 1 : 0,
       showRangePopulation: body?.showRangePopulation ? 1 : 0,
+      // On unless switched off: each is part of the standard report.
+      showBarcode: body?.showBarcode === false ? 0 : 1,
+      showQr: body?.showQr === false ? 0 : 1,
+      showCrestWatermark: body?.showCrestWatermark === false ? 0 : 1,
+      showMethods: body?.showMethods === false ? 0 : 1,
+      showInterpretation: body?.showInterpretation === false ? 0 : 1,
+      showComment: body?.showComment === false ? 0 : 1,
+      showEndOfReport: body?.showEndOfReport === false ? 0 : 1,
+      showProvenance: body?.showProvenance === false ? 0 : 1,
       watermark: text(body?.watermark, 40),
       disclaimer: text(body?.disclaimer, 500),
     };
@@ -266,13 +374,13 @@ export function transmissionReportRoutes() {
       db.prepare(`UPDATE rf_report_templates SET name = ?, organisation = ?, facility = ?, address_line = ?,
           contact_line = ?, report_title = ?, footer_text = ?, logo_data_uri = ?, accent_colour = ?, text_colour = ?,
           header_style = ?, font = ?, paper = ?, density = ?, margin_mm = ?, columns = ?, show_logo = ?,
-          show_flag_legend = ?, show_instrument_messages = ?, show_scattergrams = ?, show_signature = ?, signature_line = ?,
+          show_flag_legend = ?, show_instrument_messages = ?, show_signature = ?, signature_line = ?,
           show_delivery_state = ?, show_range_population = ?, watermark = ?, disclaimer = ?,
           updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
         .run(payload.name, payload.organisation, payload.facility, payload.addressLine, payload.contactLine,
           payload.reportTitle, payload.footerText, payload.logoDataUri, payload.accentColour, payload.textColour,
           payload.headerStyle, payload.font, payload.paper, payload.density, payload.marginMm, payload.columns,
-          payload.showLogo, payload.showFlagLegend, payload.showInstrumentMessages, payload.showScattergrams,
+          payload.showLogo, payload.showFlagLegend, payload.showInstrumentMessages,
           payload.showSignature,
           payload.signatureLine, payload.showDeliveryState, payload.showRangePopulation, payload.watermark,
           payload.disclaimer, req.user!.id, existing.id);
@@ -280,17 +388,23 @@ export function transmissionReportRoutes() {
       db.prepare(`INSERT INTO rf_report_templates
           (template_code, name, organisation, facility, address_line, contact_line, report_title, footer_text,
            logo_data_uri, accent_colour, text_colour, header_style, font, paper, density, margin_mm, columns,
-           show_logo, show_flag_legend, show_instrument_messages, show_scattergrams, show_signature, signature_line,
+           show_logo, show_flag_legend, show_instrument_messages, show_signature, signature_line,
            show_delivery_state, show_range_population, watermark, disclaimer, is_default, created_by)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(code, payload.name, payload.organisation, payload.facility, payload.addressLine, payload.contactLine,
           payload.reportTitle, payload.footerText, payload.logoDataUri, payload.accentColour, payload.textColour,
           payload.headerStyle, payload.font, payload.paper, payload.density, payload.marginMm, payload.columns,
-          payload.showLogo, payload.showFlagLegend, payload.showInstrumentMessages, payload.showScattergrams,
+          payload.showLogo, payload.showFlagLegend, payload.showInstrumentMessages,
           payload.showSignature,
           payload.signatureLine, payload.showDeliveryState, payload.showRangePopulation, payload.watermark,
           payload.disclaimer, code === 'DEFAULT' ? 1 : 0, req.user!.id);
     }
+    // The switches added with the letterhead, written apart from the statements above.
+    db.prepare(`UPDATE rf_report_templates SET show_barcode = ?, show_qr = ?, show_crest_watermark = ?,
+        show_methods = ?, show_interpretation = ?, show_comment = ?, show_end_of_report = ?, show_provenance = ?
+        WHERE template_code = ?`)
+      .run(payload.showBarcode, payload.showQr, payload.showCrestWatermark, payload.showMethods,
+        payload.showInterpretation, payload.showComment, payload.showEndOfReport, payload.showProvenance, code);
 
     audit(req, { action: 'update', entity: 'rf_report_templates', entityId: code, newValue: { name: payload.name, paper: payload.paper } });
     res.json(loadTemplate(db, code));
@@ -467,6 +581,40 @@ export function transmissionReportRoutes() {
     });
   });
 
+  /**
+   * The report a printed QR code names, for the page the code opens.
+   */
+  router.get('/qr/:token', requirePermission(F, 'view'), (req, res) => {
+    const db = getDb();
+    const token = String(req.params.token ?? '').trim().slice(0, 64);
+    const row = db.prepare(
+      "SELECT entity_id FROM qr_codes WHERE token = ? AND entity_type = 'lab_report' AND is_active = 1",
+    ).get(token) as { entity_id: string } | undefined;
+    const id = Number(row?.entity_id);
+    if (!row || !Number.isInteger(id)) return res.status(404).json({ error: 'That code does not name a report on this host.' });
+    if (!db.prepare('SELECT id FROM instrument_messages WHERE id = ?').get(id)) {
+      return res.status(404).json({ error: 'The report that code names is no longer on the record.' });
+    }
+    res.json({ id });
+  });
+
+  /**
+   * Whether the person signed in may authorise reports, and how an
+   * authorisation would name them.
+   */
+  router.get('/authoriser', requirePermission(F, 'view'), (req, res) => {
+    const db = getDb();
+    const may = mayAuthorise(req.user!.id);
+    const signer = signerFor(db, req.user!.id);
+    res.json({
+      mayAuthorise: may,
+      name: signer.name,
+      designation: signer.designation,
+      hasSignature: signer.hasSignature,
+      remedy: may && !signer.hasSignature ? noSignatureMessage() : null,
+    });
+  });
+
   /* ======================================================================
      One report
      ====================================================================== */
@@ -474,7 +622,9 @@ export function transmissionReportRoutes() {
     const db = getDb();
     const report = collectReport(db, Number(req.params.id));
     if (!report) return res.status(404).json({ error: 'That transmission is not on the record.' });
-    res.json({ report, template: loadTemplate(db, text(req.query.template, 40)) });
+    // The signature itself is printed, never handed out as data.
+    const release = report.release ? { ...report.release, signature: null } : null;
+    res.json({ report: { ...report, release }, template: loadTemplate(db, text(req.query.template, 40)) });
   });
 
   /**
@@ -504,7 +654,7 @@ export function transmissionReportRoutes() {
     if (exists.kind === 'control') return res.status(409).json({ error: 'A control run has no patient.' });
     const checked = detailsPayload(req.body);
     if ('error' in checked) return res.status(400).json({ error: checked.error });
-    const { before, after } = saveKeptDetails(db, id, checked.details, req.user!.id);
+    const { before, after } = saveKeptDetails(db, id, checked.details, req.user!.id, checked.optional);
     audit(req, {
       action: 'update', entity: 'rf_report_patients', entityId: id,
       oldValue: before ? { ...before, enteredBy: undefined, enteredAt: undefined } : null,
@@ -514,12 +664,90 @@ export function transmissionReportRoutes() {
     res.json(patientAnswer(report!));
   });
 
+  /** The authorisation a report carries, or the one last withdrawn from it. */
+  router.get('/:id/release', numericOnly, requirePermission(F, 'view'), (req, res) => {
+    const db = getDb();
+    const report = collectReport(db, Number(req.params.id));
+    if (!report) return res.status(404).json({ error: 'That transmission is not on the record.' });
+    const release = report.release ? { ...report.release, signature: undefined } : null;
+    res.json({ release, withdrawal: lastWithdrawal(db, report.id) });
+  });
+
+  /**
+   * Authorise a report: the authoriser signs it with the signature they hold on
+   * file. The details a result page supplied are sent as they are for printing,
+   * so a report is checked for what it will print with.
+   */
+  router.post('/:id/release', numericOnly, requirePermission(F, AUTHORISE_ACTION), (req, res) => {
+    const db = getDb();
+    const report = collectReport(db, Number(req.params.id), pageDetails(req.body));
+    if (!report) return res.status(404).json({ error: 'That transmission is not on the record.' });
+    if (report.kind === 'control') return res.status(409).json({ error: 'A control run is not authorised as a patient report.' });
+    if (report.patient.missing.length) {
+      return res.status(409).json({ error: `Enter the missing details before authorising: ${describeMissing(report.patient.missing)}.` });
+    }
+    if (report.release) return res.status(409).json({ error: 'This report is already authorised.' });
+    try {
+      const page = pageDetails(req.body);
+      const release = authoriseReport(req, db, report.id, {
+        lis: page.lis, specimen: page.specimen, requestedBy: null, confirmedExtremes: page.confirmedExtremes,
+      });
+      res.status(201).json({ release: { ...release, signature: undefined } });
+    } catch (error) {
+      if (error instanceof SignatureRequiredError) return res.status(400).json({ error: error.message, code: error.code });
+      res.status(409).json({ error: (error as Error).message });
+    }
+  });
+
+  /**
+   * The authoriser's comment on one examination of a report. An empty comment
+   * removes it. Changing a comment on an authorised report withdraws the
+   * authorisation, because the report is no longer the one that was signed.
+   */
+  router.put('/:id/comments', numericOnly, requirePermission(F, AUTHORISE_ACTION), (req, res) => {
+    const db = getDb();
+    const report = collectReport(db, Number(req.params.id));
+    if (!report) return res.status(404).json({ error: 'That transmission is not on the record.' });
+    if (report.kind === 'control') return res.status(409).json({ error: 'A control run carries no comment.' });
+    const testCode = String(req.body?.testCode ?? '').trim();
+    if (!report.sections.some(section => section.testCode === testCode)) {
+      return res.status(400).json({ error: 'That examination is not on this report.' });
+    }
+    const comment = String(req.body?.comment ?? '')
+      .replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 1000);
+    const { before, after } = saveComment(db, report.id, testCode, comment, req.user!.id);
+    if (before !== after) {
+      withdrawRelease(db, report.id, req.user!.id, 'A comment was changed after the report was authorised.');
+      audit(req, {
+        action: 'update', entity: 'rf_report_comments', entityId: report.id,
+        oldValue: before == null ? null : { testCode, comment: before },
+        newValue: after == null ? null : { testCode, comment: after },
+      });
+    }
+    res.json({ comments: reportComments(db, report.id) });
+  });
+
+  /**
+   * Everything the print window shows about one report, with what the result
+   * page said where the window was opened from the Result Filler: the patient
+   * and the request as they will print and where each detail came from, each
+   * examination with its interpretation, comment and graphs, and the
+   * authorisation the report carries or last carried.
+   */
+  router.post('/:id/prepare', numericOnly, requirePermission(F, 'view'), (req, res) => {
+    const db = getDb();
+    const report = collectReport(db, Number(req.params.id), pageDetails(req.body));
+    if (!report) return res.status(404).json({ error: 'That transmission is not on the record.' });
+    res.json(prepared(db, report));
+  });
+
   /** The report as a page: the viewer embeds it, and the browser prints it. */
   router.get('/:id/print', numericOnly, requirePermission(F, 'print'), (req, res) => {
     const db = getDb();
     const report = collectReport(db, Number(req.params.id));
     if (!report) return res.status(404).send('That transmission is not on the record.');
     const template = loadTemplate(db, text(req.query.template, 40));
+    if (template.showQr) report.link = reportLink(req, report.id);
     const html = renderReportDocument([report], template, {
       autoprint: req.query.autoprint === '1',
       toolbar: req.query.toolbar !== '0',
@@ -543,11 +771,19 @@ export function transmissionReportRoutes() {
     const report = collectReport(db, Number(req.params.id), details);
     if (!report) return res.status(404).send('That transmission is not on the record.');
     const template = loadTemplate(db, text(req.body?.template, 40));
+    if (template.showQr) report.link = reportLink(req, report.id);
     const html = renderReportDocument([report], template, { toolbar: false, printedBy: printedBy(req) });
-    audit(req, {
-      action: 'print', entity: 'instrument_messages', entityId: report.id,
-      newValue: { sample: report.sampleId, from: 'result filler', pages: report.sections.length },
-    });
+    // The print window's preview is the report on screen, not a copy issued,
+    // so it is not recorded as a print. What it then prints is.
+    if (req.body?.preview !== true) {
+      audit(req, {
+        action: 'print', entity: 'instrument_messages', entityId: report.id,
+        newValue: {
+          sample: report.sampleId, pages: report.sections.length,
+          from: req.body?.from === 'print window' ? 'print window' : 'result filler',
+        },
+      });
+    }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('X-Report-Pages', String(report.sections.length));
     res.setHeader('X-Report-Paper', template.paper);
@@ -562,6 +798,7 @@ export function transmissionReportRoutes() {
     const reports = wanted.map(id => collectReport(db, id)).filter(Boolean) as NonNullable<ReturnType<typeof collectReport>>[];
     if (!reports.length) return res.status(404).send('None of those transmissions is on the record.');
     const template = loadTemplate(db, text(req.query.template, 40));
+    if (template.showQr) for (const report of reports) report.link = reportLink(req, report.id);
     audit(req, { action: 'print', entity: 'instrument_messages', newValue: { count: reports.length } });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(renderReportDocument(reports, template, {

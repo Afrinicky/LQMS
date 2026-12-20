@@ -92,6 +92,7 @@ import { config } from './config/index.js';
 import { resolveBindHost, resolvePort, recordBinding, hostIsLan, networkConfig, importLegacyChoices, bindHostOrFallback } from './services/hostBinding.js';
 import { meshRoutes } from './routes/mesh.js';
 import { startMeshForwarder } from './services/meshForwarder.js';
+import { startGraphCollector } from './services/instrumentBridge/graphics.js';
 
 /**
  * Resolve the directory that holds the built renderer (dist/index.html).
@@ -145,6 +146,11 @@ export function createApiServer() {
    * a child this sweeps nothing and costs nothing.
    */
   startMeshForwarder(getDb);
+  /*
+   * The pictures of graphs an analyser named and had not yet written when its
+   * result arrived. Looks only where a link's graphs are switched on.
+   */
+  startGraphCollector(getDb);
   /*
    * The formulae for parameters no analyser measures. The built-in catalogue
    * serves until a laboratory edits, disables or adds to it.

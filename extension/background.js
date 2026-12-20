@@ -437,19 +437,41 @@ chrome.permissions.onAdded.addListener(() => { void registerAndReach(); });
 chrome.permissions.onRemoved.addListener(() => { void registerBubble(); });
 
 /* ============================================================================
-   A report on its way to the printer
+   The print window
    ----------------------------------------------------------------------------
-   The panel asks for the report and the extension's own print page prints it,
-   over the form, so the person never leaves the patient they are working on.
-   The document waits here between the two under a key nobody else holds, and
-   is handed over once. Only the print page may take it.
+   Printing happens in a window of the host's own, opened over the browser:
+   the details a report needs are completed there, the report is authorised
+   and commented on, and it is printed. One window at a time. Asked again, the
+   window already open is brought forward with the new request.
    ========================================================================= */
-const REPORT_HOLD_MS = 60_000;
-const reportsWaiting = new Map();
+const PRINT_WINDOW_KEY = 'printWindow';
 
-function forgetOldReports() {
-  for (const [key, held] of reportsWaiting) {
-    if (Date.now() - held.at > REPORT_HOLD_MS) reportsWaiting.delete(key);
+async function heldPrintWindow() {
+  try {
+    const { [PRINT_WINDOW_KEY]: held } = await chrome.storage.session.get(PRINT_WINDOW_KEY);
+    if (!held?.windowId) return null;
+    const open = await chrome.windows.get(held.windowId, { populate: true }).catch(() => null);
+    const tab = open?.tabs?.[0];
+    return open && tab ? { windowId: open.id, tabId: tab.id } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Over the browser window the request came from, at a size that holds the form and the page. */
+async function printWindowBounds(sender) {
+  try {
+    const from = sender?.tab?.windowId != null ? await chrome.windows.get(sender.tab.windowId) : null;
+    if (!from || from.width == null || from.height == null) return { width: 1280, height: 860 };
+    const width = Math.max(760, Math.min(1320, from.width - 40));
+    const height = Math.max(560, Math.min(900, from.height - 40));
+    return {
+      width, height,
+      left: Math.round((from.left ?? 0) + Math.max(0, (from.width - width) / 2)),
+      top: Math.round((from.top ?? 0) + Math.max(0, (from.height - height) / 2)),
+    };
+  } catch {
+    return { width: 1280, height: 860 };
   }
 }
 
@@ -579,39 +601,42 @@ const handlers = {
   },
 
   /**
-   * The laboratory report for one transmission, ready for the print page.
+   * Open the print window, signed in as the person signed in here.
    *
-   * The page's own patient and specimen details travel with the request, so
-   * the report says what the form says. The document is held, not returned:
-   * the panel only needs the key to hand to the print page.
+   * The sign-in travels as a code the host issues for this one opening: good
+   * once and for a minute, and carried after the # of the address so it is
+   * never sent to the host as part of the address or kept in its history.
+   * The window exchanges it for a session of its own. The transmission and
+   * what the form says about the patient and the specimen travel with it, so
+   * the window opens on this result as the form shows it.
    */
-  async reportHtml(payload) {
-    const id = Number(payload?.messageId);
-    if (!Number.isInteger(id) || id <= 0) throw new Error('No transmission is chosen on this form.');
-    const report = await call(`/transmission-reports/${id}/print`, {
-      method: 'POST',
-      as: 'text',
-      body: {
-        lis: payload?.lis ?? {},
-        specimen: payload?.specimen ?? {},
-        confirmedExtremes: Array.isArray(payload?.confirmedExtremes) ? payload.confirmedExtremes : [],
-      },
-    });
-    forgetOldReports();
-    const key = crypto.randomUUID();
-    reportsWaiting.set(key, { html: report.text, at: Date.now() });
-    return { key, pages: report.pages };
-  },
-
-  async takeReport(payload, sender) {
-    if (!String(sender?.url || '').startsWith(chrome.runtime.getURL('print.html'))) {
-      throw new Error('Only the print page may take a report.');
+  async openPrintWindow(payload, sender) {
+    const { host } = await settings();
+    if (!host) throw Object.assign(new Error('No SECHLIMS address is set. Open the extension options.'), { code: 'no_host' });
+    const messageId = Number(payload?.messageId);
+    const linkId = Number(payload?.linkId);
+    const given = {
+      messageId: Number.isInteger(messageId) && messageId > 0 ? messageId : null,
+      linkId: Number.isInteger(linkId) && linkId > 0 ? linkId : null,
+    };
+    if (given.messageId) {
+      given.lis = payload?.lis ?? null;
+      given.specimen = payload?.specimen ?? null;
+      given.confirmedExtremes = Array.isArray(payload?.confirmedExtremes) ? payload.confirmedExtremes : [];
     }
-    const key = String(payload?.key || '');
-    const held = reportsWaiting.get(key);
-    reportsWaiting.delete(key);
-    if (!held || Date.now() - held.at > REPORT_HOLD_MS) throw new Error('The report is no longer waiting. Press Print again.');
-    return { html: held.html };
+    const handoff = await call('/auth/handoff', { method: 'POST', body: { payload: given } });
+    // A new address each time, so a window already open loads the request rather than keeping its page.
+    const url = `${host}/print-window?opened=${Date.now()}#handoff=${encodeURIComponent(handoff.code)}`;
+
+    const held = await heldPrintWindow();
+    if (held) {
+      await chrome.tabs.update(held.tabId, { url, active: true });
+      await chrome.windows.update(held.windowId, { focused: true, drawAttention: true });
+      return { windowId: held.windowId };
+    }
+    const opened = await chrome.windows.create({ url, type: 'popup', focused: true, ...(await printWindowBounds(sender)) });
+    try { await chrome.storage.session.set({ [PRINT_WINDOW_KEY]: { windowId: opened.id } }); } catch { /* opened all the same */ }
+    return { windowId: opened.id };
   },
 
   /*

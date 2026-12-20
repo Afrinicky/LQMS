@@ -71,6 +71,7 @@ type Link = {
   fetch_enabled: number; fetch_interval_seconds: number | null;
   last_fetch_at: string | null; last_fetch_note: string | null;
   file_pattern: string | null; archive_path: string | null; delete_after_read: number;
+  graphs_enabled?: number; graph_folder?: string | null;
   auto_start: number; is_active: number;
   state: string; state_detail: string | null; last_error: string | null;
   last_connected_at: string | null; last_message_at: string | null;
@@ -132,10 +133,15 @@ const EMPTY = {
   fetchEnabled: false, fetchIntervalSeconds: '300',
   filePattern: '', archivePath: '', deleteAfterRead: false,
   autoStart: true, notes: '',
+  // Graphs: whether to keep the pictures this analyser names, and where it saves them.
+  graphsEnabled: false, graphFolder: '',
 };
 
 /** Only a folder or a log file can be asked to be read again ON A SCHEDULE. */
 const CAN_FETCH = (mode: string) => mode === 'file_drop' || mode === 'lhims_tap';
+
+/** What the pictures folder was found to hold. */
+interface GraphFolderCheck { ok: boolean; note: string; fix?: string; pictures: number; newest: string | null }
 
 /**
  * Can this link be asked for something NOW?
@@ -303,6 +309,8 @@ export default function InstrumentLinksTab({ standalone = false }: { standalone?
       archivePath: form.archivePath || null,
       deleteAfterRead: form.deleteAfterRead,
       autoStart: form.autoStart, notes: form.notes || null,
+      graphsEnabled: form.graphsEnabled,
+      graphFolder: form.graphFolder.trim() || null,
     };
     try {
       if (editing) await api(`/instrument-links/${editing.id}`, { method: 'PUT', body: JSON.stringify(payload) });
@@ -534,6 +542,7 @@ function formFrom(link: Link) {
     filePattern: link.file_pattern ?? '', archivePath: link.archive_path ?? '',
     deleteAfterRead: Boolean(link.delete_after_read),
     autoStart: Boolean(link.auto_start), notes: link.notes ?? '',
+    graphsEnabled: Boolean(link.graphs_enabled), graphFolder: link.graph_folder ?? '',
   };
 }
 
@@ -915,6 +924,19 @@ function LinkForm({ form, setForm, profiles, lhimsMaps, equipment, sections, edi
   // two fields that cause it, is the difference between a link that works and
   // a morning spent wondering why nothing arrives.
   const willNeverOpen = lhimsOwned && !modeIsPassive(form.mode);
+
+  // What the pictures folder was found to hold, when somebody asked.
+  const [graphCheck, setGraphCheck] = useState<GraphFolderCheck | 'busy' | null>(null);
+  async function checkGraphFolder() {
+    setGraphCheck('busy');
+    try {
+      setGraphCheck(await api<GraphFolderCheck>('/instrument-links/graph-folder/check', {
+        method: 'POST', body: JSON.stringify({ folder: form.graphFolder.trim() }),
+      }));
+    } catch (e) {
+      setGraphCheck({ ok: false, note: errorText(e), pictures: 0, newest: null });
+    }
+  }
 
   return (
     <div className="ls-modal-back" onClick={onClose}>
@@ -1324,6 +1346,51 @@ function LinkForm({ form, setForm, profiles, lhimsMaps, equipment, sections, edi
                   </label>
                 </div>
               )}
+            </>
+          )}
+        </Section>
+
+        {/* 5 — graphs */}
+        <Section step={5} title="Graphs">
+          <label className="ls-check">
+            <input type="checkbox" checked={form.graphsEnabled}
+              onChange={e => { set('graphsEnabled', e.target.checked); setGraphCheck(null); }} />
+            <span>
+              Keep the graphs this analyser sends
+              <em> — scattergrams and distribution curves, printed on the reports of tests whose graphs are switched on.</em>
+            </span>
+          </label>
+          {form.graphsEnabled && (
+            <>
+              <div className="lf-full">
+                <span id="lf-graph-folder">Folder the analyser saves its graphs in</span>
+                <div className="lf-inline">
+                  <TextField value={form.graphFolder} onValue={v => { set('graphFolder', v); setGraphCheck(null); }}
+                    aria-labelledby="lf-graph-folder" placeholder={'\\\\HAEM-PC\\Graphs'} />
+                  <button type="button" className="secondary" disabled={!form.graphFolder.trim() || graphCheck === 'busy'}
+                    onClick={() => void checkGraphFolder()}>
+                    {graphCheck === 'busy' ? <Loader2 size={13} className="pd-spin" /> : <FolderOpen size={13} />} Check
+                  </button>
+                </div>
+              </div>
+              {graphCheck && graphCheck !== 'busy' && (
+                <p className={`lf-hint lf-graph-check${graphCheck.ok && graphCheck.pictures ? '' : ' warn'}`}>
+                  {graphCheck.ok && graphCheck.pictures ? <Check size={12} /> : <AlertTriangle size={12} />}
+                  {' '}{graphCheck.note}{graphCheck.fix ? ` ${graphCheck.fix}` : ''}
+                </p>
+              )}
+              {localDrivePath(form.graphFolder) && (
+                <p className="lf-hint lf-graph-check warn">
+                  <AlertTriangle size={12} /> A drive letter means the disk in <strong>this</strong> computer. If the
+                  analyser saves its graphs on another computer, share that folder and enter it as{' '}
+                  <code>{suggestShare(form.graphFolder)}</code>.
+                </p>
+              )}
+              <Why summary="About graphs">
+                The analyser names each graph and the picture file it saved for it. {PRODUCT} reads that file from
+                the folder above, as this computer reaches it, and keeps the picture with the result. An analyser
+                that sends its pictures inside the message needs no folder.
+              </Why>
             </>
           )}
         </Section>

@@ -4,11 +4,12 @@ import { api, apiRead, errorText, API_BASE, getToken } from '../../services/api'
 import { usePermissions } from '../../hooks/usePermissions';
 import { openPrintable } from '../../services/xlsx';
 import {
-  REPORT_COLUMN_LABELS, ageToDays, describeAgeBand,
+  REPORT_COLUMN_LABELS, REPORT_SWITCHES, ageToDays, describeAgeBand,
   type AgeUnit, type ReportColumn, type ReportTemplate,
 } from '../../../shared/constants/labReport';
 import { PATIENT_DETAIL_LABELS, type PatientDetail, type ReportTest } from '../../../shared/constants/reportTests';
 import { Facts, Field, Note, Panel, Pick, Switch, when, type SectionProps } from './shared';
+import TextField from '../ui/TextField';
 
 /**
  * Every transmitted result, as the document the laboratory issues.
@@ -766,17 +767,10 @@ function Design({ template, reference, mayDesign, busy, setBusy, onError, onNoti
                 disabled={column.required}
                 onChange={on => toggleColumn(column.key, on)} />
             ))}
-            <Switch label="Crest or logo" checked={draft.showLogo} onChange={v => set({ showLogo: v })} />
-            <Switch label="Flag legend" checked={draft.showFlagLegend} onChange={v => set({ showFlagLegend: v })} />
-            <Switch label="Analyser messages" checked={draft.showInstrumentMessages} onChange={v => set({ showInstrumentMessages: v })} />
-            {/* Only ever draws a channel that carried a picture, so switching
-                it on costs nothing on an analyser that sends none. */}
-            <Switch label="Scattergrams and histograms" checked={draft.showScattergrams}
-              onChange={v => set({ showScattergrams: v })} />
-            <Switch label="Signature block" checked={draft.showSignature} onChange={v => set({ showSignature: v })} />
-            <Switch label="Delivery state" checked={draft.showDeliveryState} onChange={v => set({ showDeliveryState: v })} />
-            <Switch label="Say who a range was set for" checked={draft.showRangePopulation}
-              onChange={v => set({ showRangePopulation: v })} />
+            {REPORT_SWITCHES.map(item => (
+              <Switch key={item.key} label={item.label} checked={Boolean(draft[item.key])}
+                onChange={v => set({ [item.key]: v } as Partial<ReportTemplate>)} />
+            ))}
             <Field label="Signature line reads" value={draft.signatureLine} onValue={v => set({ signatureLine: v })} />
             <Field label="Footer" value={draft.footerText} onValue={v => set({ footerText: v })} area wide />
             <Field label="Disclaimer" value={draft.disclaimer} onValue={v => set({ disclaimer: v })} area wide />
@@ -790,6 +784,10 @@ function Design({ template, reference, mayDesign, busy, setBusy, onError, onNoti
           <Note>
             The design changes how a report looks and nothing about what it says. Values, units and analyser flags
             always print as they were received.
+          </Note>
+          <Note>
+            The analyser’s graphs are switched on for each examination under Tests, and for each analyser on its
+            Analyser Links entry. They print where both are on.
           </Note>
         </Panel>
       </div>
@@ -971,6 +969,7 @@ const draftOf = (test: ReportTest): TestDraft => ({ ...test, sortOrder: String(t
 
 const NEW_TEST: TestDraft = {
   id: null, testCode: '', name: '', specimen: '', method: '', members: [], calculated: [],
+  graphs: false, interpretation: '', memberMethods: {},
   sortOrder: '100', isActive: true, isBuiltIn: false,
 };
 
@@ -1104,6 +1103,9 @@ function Examinations({ mayEdit, onNotice }: { mayEdit: boolean; onNotice: (mess
                 disabled={!mayEdit} hint="Lower numbers print first." />
               <Switch label="Printed on a page of its own" checked={draft.isActive} onChange={v => set({ isActive: v })}
                 disabled={!mayEdit} hint="Switched off, its parameters print with the other examinations." />
+              <Switch label="Print the analyser's graphs" checked={draft.graphs} onChange={v => set({ graphs: v })}
+                disabled={!mayEdit}
+                hint="Scattergrams and distribution curves, beside the results. Printed only where the analyser's link keeps graphs as well." />
             </div>
 
             <h5 className="mw-side-head">Parameters, in print order</h5>
@@ -1112,8 +1114,13 @@ function Examinations({ mayEdit, onNotice }: { mayEdit: boolean; onNotice: (mess
                 {draft.members.map((member, index) => (
                   <li key={member}>
                     <span className="rf-members-n">{index + 1}</span>
-                    <strong>{member}</strong>
-                    <span className="mw-sub">{disciplineOf.get(member) ?? ''}</span>
+                    <span className="rf-members-name">
+                      <strong>{member}</strong>
+                      <span className="mw-sub">{disciplineOf.get(member) ?? ''}</span>
+                    </span>
+                    <TextField className="rf-members-method" value={draft.memberMethods[member] ?? ''}
+                      aria-label={`Method for ${member}`} placeholder="Method" disabled={!mayEdit}
+                      onValue={v => set({ memberMethods: { ...draft.memberMethods, [member]: v } })} />
                     {mayEdit && (
                       <span className="rf-members-actions">
                         <button type="button" className="btn ghost" title="Move up" aria-label={`Move ${member} up`}
@@ -1147,9 +1154,16 @@ function Examinations({ mayEdit, onNotice }: { mayEdit: boolean; onNotice: (mess
               ))}
             </div>
             <Note>
-              A calculated parameter prints only where the analyser did not measure it. It is marked as calculated, and
-              its equation is named beneath the table.
+              A calculated parameter prints only where the analyser did not measure it, and is marked Calculated beneath
+              its name. A method entered beside a parameter above prints beneath its name in the same way.
             </Note>
+
+            <h5 className="mw-side-head">Interpretation</h5>
+            <div className="mw-grid">
+              <Field label="Printed beneath the results of every report of this examination" area wide
+                value={draft.interpretation} onValue={v => set({ interpretation: v })} disabled={!mayEdit}
+                placeholder="Optional. For example, the decision limits this laboratory reports against." />
+            </div>
 
             {mayEdit ? (
               <div className="mw-actions">

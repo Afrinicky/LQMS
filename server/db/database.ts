@@ -7190,6 +7190,51 @@ CREATE TABLE IF NOT EXISTS instrument_files (
 CREATE INDEX IF NOT EXISTS idx_instrument_files_link ON instrument_files(link_id, read_at);
 `);
 
+  /* ==========================================================================
+     Graphs: scattergrams and distribution curves
+     --------------------------------------------------------------------------
+     An analyser such as the Sysmex XN does not send a graph down the wire. It
+     names the graph and the picture file it wrote on its own computer, and the
+     picture stays in a folder there. A link whose graphs are switched on is
+     given that folder, and each picture is read from it and kept here with the
+     result, so a report printed later, or printed by another host, shows the
+     graphs the analyser drew at the time. A picture an analyser sends inside
+     the message itself is kept the same way.
+
+     Off by default: an analyser not set to write pictures still names them,
+     and looking for files that will never exist is wasted work.
+     ======================================================================= */
+  {
+    const cols = new Set((database.prepare("PRAGMA table_info(instrument_links)").all() as Array<{ name: string }>).map(c => c.name));
+    if (!cols.has('graphs_enabled')) database.exec('ALTER TABLE instrument_links ADD COLUMN graphs_enabled INTEGER NOT NULL DEFAULT 0');
+    if (!cols.has('graph_folder')) database.exec('ALTER TABLE instrument_links ADD COLUMN graph_folder TEXT');
+  }
+
+  database.exec(`
+CREATE TABLE IF NOT EXISTS instrument_message_graphics (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instrument_message_id INTEGER NOT NULL REFERENCES instrument_messages(id) ON DELETE CASCADE,
+  channel TEXT NOT NULL,                  -- as the analyser named it: SCAT_WDF, DIST_RBC
+  reference TEXT,                         -- the picture file the analyser named, if it named one
+  mime_type TEXT,
+  image BLOB,
+  -- waiting: the file has not appeared yet; received: the picture is kept;
+  -- not_found: it never appeared; refused: what was found is not a picture
+  -- this system will print.
+  state TEXT NOT NULL DEFAULT 'waiting',
+  note TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  received_at TEXT,
+  -- A child's copy on its way to the mother, as for the message itself.
+  mesh_status TEXT NOT NULL DEFAULT 'not_required',
+  mesh_attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(instrument_message_id, channel)
+);
+CREATE INDEX IF NOT EXISTS idx_instrument_message_graphics_state ON instrument_message_graphics(state);
+CREATE INDEX IF NOT EXISTS idx_instrument_message_graphics_mesh ON instrument_message_graphics(mesh_status);
+`);
+
   // A feed message says which link produced it, so the IQC bench can see which
   // analyser a waiting control came off.
   {
@@ -9195,6 +9240,110 @@ CREATE TABLE IF NOT EXISTS rf_report_patients (
   entered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_by INTEGER REFERENCES users(id),
   updated_at TEXT
+);
+`);
+
+  /* ==========================================================================
+     The report, as issued
+     --------------------------------------------------------------------------
+     A result that did not pass through the patient register arrives knowing
+     little about the patient, so the details a report carries beyond the four
+     it is not printed without (ward, requesting clinician, time of collection)
+     may be entered by hand, and every one of them may be left empty.
+
+     A report is authorised by the person who prints it, where that person may
+     authorise reports. The authorisation is a signature, kept with the result,
+     and every reprint shows the signature that was applied. A change to what
+     the report says after it was authorised withdraws the authorisation, so a
+     signature never stands under words its signer did not see.
+     ======================================================================= */
+  {
+    const columnsOf = (table: string) => new Set((database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(c => c.name));
+
+    const patients = columnsOf('rf_report_patients');
+    if (patients.size) {
+      if (!patients.has('ward')) database.exec('ALTER TABLE rf_report_patients ADD COLUMN ward TEXT');
+      if (!patients.has('doctor')) database.exec('ALTER TABLE rf_report_patients ADD COLUMN doctor TEXT');
+      // yyyy-mm-dd hh:mm, as entered.
+      if (!patients.has('collected_at')) database.exec('ALTER TABLE rf_report_patients ADD COLUMN collected_at TEXT');
+    }
+
+    const tests = columnsOf('rf_report_tests');
+    if (tests.size) {
+      if (!tests.has('graphs')) {
+        database.exec('ALTER TABLE rf_report_tests ADD COLUMN graphs INTEGER NOT NULL DEFAULT 0');
+        // The full blood count is the examination an analyser draws graphs for.
+        database.exec("UPDATE rf_report_tests SET graphs = 1 WHERE test_code = 'FBC' AND is_builtin = 1");
+      }
+      // Printed beneath the results on every report of the examination.
+      if (!tests.has('interpretation')) database.exec('ALTER TABLE rf_report_tests ADD COLUMN interpretation TEXT');
+      // JSON: parameter name -> the method printed beneath it.
+      if (!tests.has('member_methods')) database.exec('ALTER TABLE rf_report_tests ADD COLUMN member_methods TEXT');
+    }
+
+    const templates = columnsOf('rf_report_templates');
+    if (templates.size) {
+      const switches: Array<[string, number]> = [
+        ['show_barcode', 1], ['show_qr', 1], ['show_crest_watermark', 1], ['show_methods', 1],
+        ['show_interpretation', 1], ['show_comment', 1], ['show_end_of_report', 1], ['show_provenance', 1],
+      ];
+      const first = !templates.has('show_barcode');
+      for (const [column, fallback] of switches) {
+        if (!templates.has(column)) database.exec(`ALTER TABLE rf_report_templates ADD COLUMN ${column} INTEGER NOT NULL DEFAULT ${fallback}`);
+      }
+      // The letterhead became the standard heading with these switches. A
+      // template still on the old standard moves with it, once; the centred
+      // heading remains a choice under Design.
+      if (first) database.exec("UPDATE rf_report_templates SET header_style = 'letterhead' WHERE header_style = 'centred'");
+    }
+  }
+
+  database.exec(`
+-- The comment a person writes on one report, one per examination: what the
+-- results mean for this patient. Printed under the heading Comment.
+CREATE TABLE IF NOT EXISTS rf_report_comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instrument_message_id INTEGER NOT NULL REFERENCES instrument_messages(id),
+  test_code TEXT NOT NULL,
+  comment TEXT NOT NULL,
+  written_by INTEGER REFERENCES users(id),
+  written_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(instrument_message_id, test_code)
+);
+
+-- Each authorisation of a report: who signed, as what, and when. A withdrawn
+-- authorisation is kept, with why it was withdrawn; only the latest one that
+-- stands is printed.
+CREATE TABLE IF NOT EXISTS rf_report_releases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instrument_message_id INTEGER NOT NULL REFERENCES instrument_messages(id),
+  signature_id INTEGER REFERENCES e_signatures(id),
+  user_id INTEGER REFERENCES users(id),
+  staff_id INTEGER REFERENCES staff(id),
+  signer_name TEXT NOT NULL,
+  -- As the signer held it at the moment of signing.
+  designation TEXT,
+  signed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  -- What the result page said about the patient and the specimen when the
+  -- report was signed (JSON), so every later print says what was signed.
+  page_details TEXT,
+  withdrawn_at TEXT,
+  withdrawn_by INTEGER REFERENCES users(id),
+  withdrawn_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_rf_report_releases_message ON rf_report_releases(instrument_message_id, withdrawn_at);
+
+-- The designation and signature of an account with no staff record, which is
+-- every TransLis account. SECHLIMS keeps both on the person's staff record, but
+-- a staff record made for a TransLis account would be reclassified by the
+-- primary-role migration, and its account moved onto a role TransLis does not
+-- have.
+CREATE TABLE IF NOT EXISTS rf_report_signers (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id),
+  designation TEXT,
+  signature_file_id INTEGER REFERENCES files(id),
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 `);
 
