@@ -4,6 +4,7 @@ import { api, apiRead, errorText } from '../../services/api';
 import { usePermissions } from '../../hooks/usePermissions';
 import { Field, Note, Panel, Pick, Switch, when, type Destination, type SectionProps } from './shared';
 import { PRODUCT } from '../../constants/product';
+import { READING_KINDS, READING_KIND_LABELS, readingKindSet, type ReadingKind } from '../../../shared/constants/analyserFlags';
 
 /**
  * Parameter mappings — what a result is CALLED at each step of its journey.
@@ -50,6 +51,8 @@ type MappingLink = {
   /** Parameter -> the unit the receiving system keeps it in. */
   outboundUnitMap: Record<string, string>;
   lhimsMapKey: string | null; measureMap: Record<string, number>; carriesOnward: boolean;
+  /** Code -> what it is on the report, where the laboratory has set it. */
+  readingKinds: Record<string, ReadingKind>;
 };
 type KnownUnit = { canonical: string; dimension: string };
 type Profile = { key: string; label: string; vendor: string; discipline: string; analytes: Record<string, string> };
@@ -59,6 +62,13 @@ type Payload = { links: MappingLink[]; profiles: Profile[]; lhimsMaps: LhimsMap[
 type SeenCode = {
   code: string; analyte: string; count: number; lastSeen: string;
   unit: string | null; namedBy: 'link' | 'profile' | 'none';
+  /** What the report makes of the code by its name alone. */
+  automatic: ReadingKind;
+};
+
+/** How a notice names each kind, after "prints as". */
+const KIND_PHRASES: Record<ReadingKind, string> = {
+  measurement: 'a result', message: 'an IP message', graphic: 'a graph',
 };
 
 const EMPTY: Payload = { links: [], profiles: [], lhimsMaps: [], units: [] };
@@ -250,6 +260,12 @@ function FromAnalyser({ links, profiles, units, canConfigure, busy, setBusy, onE
 
   const link = links.find(l => String(l.id) === linkId) ?? null;
   const profile = profiles.find(p => p.key === link?.profileKey) ?? null;
+  /*
+   * What each code is on the report, as last saved. Held here and replaced by
+   * what the server stored, so setting one code does not redraw the table.
+   */
+  const [kinds, setKinds] = useState<Record<string, ReadingKind>>({});
+  useEffect(() => { setKinds(link?.readingKinds ?? {}); }, [link]);
 
   useEffect(() => {
     setCodes([]);
@@ -311,6 +327,26 @@ function FromAnalyser({ links, profiles, units, canConfigure, busy, setBusy, onE
       await api(`/middleware/parameter-mappings/${link.id}`, { method: 'PUT', body: JSON.stringify({ analyteMap: next }) });
       onNotice(`${note} The analyser was not disconnected.`);
       await reload();
+    } catch (e) { onError(errorText(e)); }
+    finally { setBusy(null); }
+  }
+
+  /** Set what a code is on the report, or return it to being decided by its name. */
+  async function saveKind(code: string, kind: ReadingKind | null) {
+    if (!link) return;
+    const next = { ...kinds };
+    for (const key of Object.keys(next)) if (key.toUpperCase() === code.toUpperCase()) delete next[key];
+    if (kind) next[code] = kind;
+    setBusy('kinds'); onError(null);
+    try {
+      const saved = await api<{ readingKinds?: Record<string, ReadingKind> }>(`/middleware/parameter-mappings/${link.id}`, {
+        method: 'PUT', body: JSON.stringify({ readingKinds: next }),
+      });
+      setKinds(saved.readingKinds ?? next);
+      const entry = codes.find(c => c.code === code);
+      const now = kind ?? entry?.automatic ?? 'measurement';
+      onNotice(`Reports print ${code} as ${KIND_PHRASES[now]}${kind ? '' : ', as its name decides'}.`
+        + (now === 'graphic' && kind ? ' Its picture is kept from the next transmission, where this analyser\u2019s graphs are kept.' : ''));
     } catch (e) { onError(errorText(e)); }
     finally { setBusy(null); }
   }
@@ -494,21 +530,40 @@ function FromAnalyser({ links, profiles, units, canConfigure, busy, setBusy, onE
         >
           {!codes.length ? <Note>Nothing has arrived on this link yet.</Note> : (
             <table className="data-table mw-table">
-              <thead><tr><th>Code</th><th>Read as</th><th>Unit</th><th>Seen</th><th>Named by</th></tr></thead>
+              <thead>
+                <tr><th>Code</th><th>Read as</th><th>Unit</th><th>Seen</th><th>Named by</th><th>On the report</th></tr>
+              </thead>
               <tbody>
-                {codes.map(entry => (
-                  <tr key={entry.code}>
-                    <td><strong>{entry.code}</strong></td>
-                    <td>{entry.analyte}</td>
-                    <td className="mw-sub">{entry.unit ?? '—'}</td>
-                    <td>{entry.count}<span className="mw-sub">{when(entry.lastSeen)}</span></td>
-                    <td>
-                      {entry.namedBy === 'link' && <span className="mw-chip t-info">this analyser</span>}
-                      {entry.namedBy === 'profile' && <span className="mw-chip t-ok">the model</span>}
-                      {entry.namedBy === 'none' && <span className="mw-chip t-warn">nothing — its own spelling</span>}
-                    </td>
-                  </tr>
-                ))}
+                {codes.map(entry => {
+                  const set = readingKindSet(kinds, entry.code);
+                  const automatic = `Automatic \u00b7 ${READING_KIND_LABELS[entry.automatic]}`;
+                  return (
+                    <tr key={entry.code}>
+                      <td><strong>{entry.code}</strong></td>
+                      <td>{entry.analyte}</td>
+                      <td className="mw-sub">{entry.unit ?? '—'}</td>
+                      <td>{entry.count}<span className="mw-sub">{when(entry.lastSeen)}</span></td>
+                      <td>
+                        {entry.namedBy === 'link' && <span className="mw-chip t-info">this analyser</span>}
+                        {entry.namedBy === 'profile' && <span className="mw-chip t-ok">the model</span>}
+                        {entry.namedBy === 'none' && <span className="mw-chip t-warn">nothing — its own spelling</span>}
+                      </td>
+                      <td>
+                        {canConfigure ? (
+                          <select className={`pm-kind${set ? ' is-set' : ''}`} value={set ?? ''}
+                            aria-label={`What ${entry.code} is on the report`}
+                            disabled={busy === 'kinds'}
+                            onChange={e => { void saveKind(entry.code, (e.target.value || null) as ReadingKind | null); }}>
+                            <option value="">{automatic}</option>
+                            {READING_KINDS.map(kind => <option key={kind} value={kind}>{READING_KIND_LABELS[kind]}</option>)}
+                          </select>
+                        ) : (
+                          <span className={set ? undefined : 'mw-sub'}>{set ? READING_KIND_LABELS[set] : automatic}</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -516,6 +571,14 @@ function FromAnalyser({ links, profiles, units, canConfigure, busy, setBusy, onE
             <Note tone="warn">
               Find the parameter each of these belongs to in the table above and add the code to it, or add the
               parameter if this analyser measures something the model does not list.
+            </Note>
+          )}
+          {codes.length > 0 && (
+            <Note>
+              On the report, each code prints as a result, an IP message or a graph. Automatic decides by the
+              code: the analyser&rsquo;s known messages and any code ending in a question mark are IP messages, and
+              codes beginning SCAT, DIST or HISTOGRAM are graphs. Only the report follows this column; delivery to
+              the LIS and the Result Filler are unchanged.
             </Note>
           )}
         </Panel>

@@ -7210,6 +7210,20 @@ CREATE INDEX IF NOT EXISTS idx_instrument_files_link ON instrument_files(link_id
     if (!cols.has('graph_folder')) database.exec('ALTER TABLE instrument_links ADD COLUMN graph_folder TEXT');
   }
 
+  /* ==========================================================================
+     What a code is on the report, where the laboratory has said so
+     --------------------------------------------------------------------------
+     The report decides by the code whether a reading is a result, an analyser
+     message or a graph. A code this link lists is read as the laboratory set
+     it instead. JSON: code -> measurement | message | graphic. A code left out
+     is decided by the code, as before. Read only by the report and by the
+     keeping of graph pictures; delivery and the Result Filler are unchanged.
+     ======================================================================= */
+  {
+    const cols = new Set((database.prepare("PRAGMA table_info(instrument_links)").all() as Array<{ name: string }>).map(c => c.name));
+    if (!cols.has('reading_kinds')) database.exec('ALTER TABLE instrument_links ADD COLUMN reading_kinds TEXT');
+  }
+
   database.exec(`
 CREATE TABLE IF NOT EXISTS instrument_message_graphics (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -75,6 +75,7 @@ import { sealSecret, secretIsSet } from '../services/middleware/secrets.js';
 import { deliver, renderPayload } from '../services/middleware/transports.js';
 import { detectProtocol, effectiveProtocol, parseFor } from '../services/instrumentBridge/protocols.js';
 import { mapAnalyte, profileByKey } from '../../shared/constants/instruments.js';
+import { readingKind, readingKindOverrides, readingKindSet } from '../../shared/constants/analyserFlags.js';
 import { knownUnits, unitInfo } from '../../shared/constants/units.js';
 import { LHIMS_MEASURE_MAPS } from '../../shared/constants/lhims.js';
 import { currentBridge } from '../services/instrumentBridge/index.js';
@@ -1060,7 +1061,7 @@ export function middlewareRoutes() {
   router.get('/parameter-mappings', requirePermission(F.overview, 'view'), (_req, res) => {
     const db = getDb();
     const rows = db.prepare(`SELECT l.id, l.name, l.profile_key, l.role, l.mode, l.analyte_map,
-          l.unit_map, l.outbound_unit_map,
+          l.unit_map, l.outbound_unit_map, l.reading_kinds,
           l.lhims_map_key, l.measure_map, l.forward_enabled, l.messages_received,
           e.name AS equipment_name, s.name AS section_name
         FROM instrument_links l
@@ -1082,6 +1083,8 @@ export function middlewareRoutes() {
         analyteMap: json<Record<string, string>>(row.analyte_map, {}),
         unitMap: json<Record<string, string>>(row.unit_map, {}),
         outboundUnitMap: json<Record<string, string>>(row.outbound_unit_map, {}),
+        // What the laboratory set a code to be on the report, where it set anything.
+        readingKinds: readingKindOverrides(row.reading_kinds),
         lhimsMapKey: row.lhims_map_key ?? null,
         measureMap: json<Record<string, number>>(row.measure_map, {}),
         carriesOnward: row.role === 'shared_forward' && Number(row.forward_enabled ?? 0) === 1,
@@ -1120,11 +1123,12 @@ export function middlewareRoutes() {
    */
   router.get('/parameter-mappings/:id/codes', numericOnly, requirePermission(F.overview, 'view'), (req, res) => {
     const db = getDb();
-    const link = db.prepare('SELECT id, profile_key, analyte_map FROM instrument_links WHERE id = ?')
+    const link = db.prepare('SELECT id, profile_key, analyte_map, reading_kinds FROM instrument_links WHERE id = ?')
       .get(req.params.id) as any;
     if (!link) return res.status(404).json({ error: 'Link not found' });
 
     const linkMap = json<Record<string, string>>(link.analyte_map, {});
+    const kindsSet = readingKindOverrides(link.reading_kinds);
     const messages = db.prepare(`SELECT parsed_values, received_at FROM instrument_messages
         WHERE link_id = ? ORDER BY id DESC LIMIT 400`).all(req.params.id) as any[];
 
@@ -1161,6 +1165,10 @@ export function middlewareRoutes() {
       ...entry,
       namedBy: namedIn(linkMap, entry.code) ? 'link'
         : namedIn(profileAnalytes, entry.code) ? 'profile' : 'none',
+      // What the report makes of it: decided by the code, unless the
+      // laboratory has set it.
+      automatic: readingKind(entry.code, entry.analyte),
+      kind: readingKindSet(kindsSet, entry.code),
     }));
     codes.sort((a, b) => (a.namedBy === 'none' ? 0 : 1) - (b.namedBy === 'none' ? 0 : 1) || b.count - a.count);
     res.json({ codes, messagesRead: messages.length });
@@ -1235,6 +1243,8 @@ export function middlewareRoutes() {
           + 'this system knows, so nothing was saved. A unit it cannot do arithmetic with would quietly convert nothing.',
       });
     }
+    const readingKinds = body.readingKinds !== undefined
+      ? readingKindOverrides(body.readingKinds) : readingKindOverrides(existing.reading_kinds);
     const lhimsMapKey = body.lhimsMapKey !== undefined
       ? (String(body.lhimsMapKey ?? '').trim() || null) : (existing.lhims_map_key ?? null);
     if (lhimsMapKey && !LHIMS_MEASURE_MAPS.some(m => m.key === lhimsMapKey)) {
@@ -1242,19 +1252,22 @@ export function middlewareRoutes() {
     }
 
     db.prepare(`UPDATE instrument_links SET analyte_map = ?, measure_map = ?, lhims_map_key = ?,
-        unit_map = ?, outbound_unit_map = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+        unit_map = ?, outbound_unit_map = ?, reading_kinds = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
       .run(JSON.stringify(analyteMap), JSON.stringify(measureMap), lhimsMapKey,
-        JSON.stringify(unitMap), JSON.stringify(outboundUnitMap), req.params.id);
+        JSON.stringify(unitMap), JSON.stringify(outboundUnitMap), JSON.stringify(readingKinds), req.params.id);
 
     // In place, not a restart: a name is not a socket.
     try { currentBridge()?.refreshSettings(Number(req.params.id)); } catch { /* the next start reads it anyway */ }
 
     audit(req, {
       action: 'middleware_parameter_mappings', entity: 'instrument_links', entityId: req.params.id,
-      oldValue: { analyteMap: json<Record<string, string>>(existing.analyte_map, {}) },
-      newValue: { analyteMap, lhimsMapKey, unitMap, outboundUnitMap },
+      oldValue: {
+        analyteMap: json<Record<string, string>>(existing.analyte_map, {}),
+        readingKinds: readingKindOverrides(existing.reading_kinds),
+      },
+      newValue: { analyteMap, lhimsMapKey, unitMap, outboundUnitMap, readingKinds },
     });
-    res.json({ id: Number(req.params.id), analyteMap, measureMap, lhimsMapKey, unitMap, outboundUnitMap });
+    res.json({ id: Number(req.params.id), analyteMap, measureMap, lhimsMapKey, unitMap, outboundUnitMap, readingKinds });
   });
 
   return router;

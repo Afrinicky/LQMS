@@ -21,7 +21,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { cleanTransmission, testCode } from './protocols.js';
-import { readingKind } from '../../../shared/constants/analyserFlags.js';
+import {
+  readingKind, readingKindFor, readingKindOverrides, type ReadingKind,
+} from '../../../shared/constants/analyserFlags.js';
 import { diagnoseWatchPathAsync } from './watchPath.js';
 import { meshFetch, meshHeaders, meshSettings, MESH_MAX_ATTEMPTS } from '../mesh.js';
 
@@ -135,8 +137,11 @@ function pictureIn(value: string): Omit<NamedGraph, 'channel'> {
  * Read from the transmission as it arrived, before anything is stored, because
  * the stored copy is cut at sixty thousand characters and a picture sent
  * inside the message is often longer than that on its own.
+ *
+ * Which channels are graphs is decided by the code, or as the laboratory set
+ * it for the link under Parameter mappings, which `kindOf` answers.
  */
-export function graphsNamedIn(raw: string): NamedGraph[] {
+export function graphsNamedIn(raw: string, kindOf: (code: string) => ReadingKind = readingKind): NamedGraph[] {
   const found = new Map<string, NamedGraph>();
   const lines = cleanTransmission(String(raw ?? '')).split(/[\r\n]+/);
 
@@ -148,7 +153,7 @@ export function graphsNamedIn(raw: string): NamedGraph[] {
       // Named as the parser names the reading, so the report can put the
       // picture beside the channel it read from the same record.
       const channel = testCode(record[2] ?? '') || testCode(record[3] ?? '');
-      if (!channel || readingKind(channel) !== 'graphic') continue;
+      if (!channel || kindOf(channel) !== 'graphic') continue;
       const picture = pictureIn(record[3] ?? '');
       if (picture.reference || picture.image) found.set(channel, { channel, ...picture });
       continue;
@@ -169,7 +174,7 @@ export function graphsNamedIn(raw: string): NamedGraph[] {
         if (embedded) found.set(channel, { channel, reference: null, ...embedded });
         continue;
       }
-      if (readingKind(channel) !== 'graphic') continue;
+      if (kindOf(channel) !== 'graphic') continue;
       const picture = pictureIn(value);
       if (picture.reference || picture.image) found.set(channel, { channel, ...picture });
     }
@@ -187,6 +192,16 @@ function linkGraphSettings(db: DB, linkId: number | null): { enabled: boolean; f
     const row = db.prepare('SELECT graphs_enabled, graph_folder FROM instrument_links WHERE id = ?').get(linkId) as any;
     return { enabled: Boolean(row?.graphs_enabled), folder: String(row?.graph_folder ?? '').trim() };
   } catch { return { enabled: false, folder: '' }; }
+}
+
+/** Which codes are graphs on this link: by the code, or as the laboratory set it. */
+function linkKindOf(db: DB, linkId: number | null): (code: string) => ReadingKind {
+  if (!linkId) return readingKind;
+  try {
+    const row = db.prepare('SELECT reading_kinds FROM instrument_links WHERE id = ?').get(linkId) as any;
+    const overrides = readingKindOverrides(row?.reading_kinds);
+    return code => readingKindFor(overrides, code);
+  } catch { return readingKind; }
 }
 
 /** Is this host a child whose copy of this message is going to the mother? */
@@ -210,7 +225,7 @@ export function noteGraphs(getDb: DbGetter, messageId: number, linkId: number | 
   try {
     const db = getDb();
     if (!linkGraphSettings(db, linkId).enabled) return;
-    const named = graphsNamedIn(raw);
+    const named = graphsNamedIn(raw, linkKindOf(db, linkId));
     if (!named.length) return;
 
     const insert = db.prepare(`INSERT OR IGNORE INTO instrument_message_graphics

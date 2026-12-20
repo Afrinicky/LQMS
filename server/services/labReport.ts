@@ -57,7 +57,7 @@ import { loadTests } from './reportTests.js';
 import { keptDetails, manualFrom, missingDetails, patientFrom, type KeptDetails } from './reportPatients.js';
 import {
   KNOWN_GRAPHICS, MESSAGE_GROUP_LABELS, messageGroup, messageText, messageWasRaised,
-  readingKind, type MessageGroup,
+  readingKindFor, readingKindOverrides, readingKindSet, type MessageGroup,
 } from '../../shared/constants/analyserFlags.js';
 import { graphPictures, graphsFor } from './instrumentBridge/graphics.js';
 import { currentRelease, reportComments, signedPage, type ReportComment, type ReportRelease } from './reportRelease.js';
@@ -225,7 +225,7 @@ export interface ReportData {
 
 const ROW_SQL = `SELECT m.id, m.sample_id, m.lot_number, m.kind, m.received_at, m.instrument_run_at,
       m.instrument_name, m.parsed_values, m.raw_message, m.peer, m.link_id,
-      l.name AS link_name, l.profile_key, l.analyte_map, l.graphs_enabled,
+      l.name AS link_name, l.profile_key, l.analyte_map, l.graphs_enabled, l.reading_kinds,
       e.name AS equipment_name, s.name AS section_name,
       x.id AS mw_id, x.status AS mw_status
     FROM instrument_messages m
@@ -485,14 +485,16 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
    * graphics down the same wire. Printing all three in a table headed RESULT
    * put "Iron_Deficiency? 80" on a patient report beside a reference range,
    * where 80 reads as a measured quantity and is nothing of the sort. They are
-   * separated here, once, so everything downstream gets the right kind.
+   * separated here, once, so everything downstream gets the right kind. A code
+   * the laboratory has set under Parameter mappings is read as it was set.
    */
   const readings = readingsOf(row);
+  const kindsSet = readingKindOverrides(row.reading_kinds);
   const findings: ReportData['findings'] = [];
   const graphics: ReportData['graphics'] = [];
   const measurements: typeof readings = [];
   for (const reading of readings) {
-    const kind = readingKind(reading.code, reading.analyte);
+    const kind = readingKindFor(kindsSet, reading.code, reading.analyte);
     if (kind === 'message') {
       // Only what the analyser actually suspected. The XN transmits its whole
       // panel every run with a zero against everything it did not.
@@ -625,6 +627,9 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
   for (const graph of keptGraphs) {
     const key = channelKey(graph.channel);
     if (!key || channels.has(key)) continue;
+    // A channel the laboratory set to be a result or a message is not a graph.
+    const set = readingKindSet(kindsSet, graph.channel);
+    if (set && set !== 'graphic') continue;
     channels.set(key, { code: graph.channel, label: graphLabel(graph.channel), image: pictures.get(graph.channel) ?? null });
   }
   // In the order the analyser's own printout draws them.
