@@ -8807,6 +8807,93 @@ button.mw-chip:disabled { cursor: default; opacity: 0.65; }
 .rf-members-name .mw-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 input.rf-members-method { min-width: 0; padding: 4px 8px; font-size: 11.5px; }
 
+/* ---- The report design ----------------------------------------------------
+   Four parts of one design, saved together: the bar that switches between them
+   carries the save, so it is in reach from each. */
+.rf-design-bar {
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--border); margin: 2px 0 14px;
+}
+.rf-design-bar .tabs.sub { margin: 0; border-bottom: 0; }
+.rf-design-bar .tabs.sub button { font-size: 12px; padding: 7px 12px; margin-bottom: -1px; }
+.rf-design-actions { display: flex; align-items: center; gap: 8px; padding-bottom: 6px; }
+.rf-design-actions .btn { padding: 6px 13px; font-size: 12px; }
+.rf-design-state { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+/* The preview stays in view while the design beside it scrolls. It is never
+   taller than the space it stays in, the content area less its margins, so
+   its heading is not pushed out of view at the end of the page. */
+.rf-design-preview {
+  position: sticky; top: 8px;
+  --rf-preview-room: calc(100vh - var(--topbar-h) - var(--status-h) - 44px);
+}
+.app-shell.framed .rf-design-preview {
+  --rf-preview-room: calc(100vh - var(--titlebar-h) - var(--topbar-h) - var(--status-h) - 44px);
+}
+.rf-design-preview > .mw-panel { display: flex; flex-direction: column; max-height: var(--rf-preview-room); }
+.rf-design-preview > .mw-panel > header { flex: none; }
+.rf-design-preview .mw-panel-body { flex: 1 1 auto; min-height: 0; }
+.rf-design-preview .rf-sheet.tall { flex: 1 1 auto; height: 780px; min-height: 360px; }
+
+.rf-switch-group + .rf-switch-group { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--border); }
+.rf-switch-group .mw-side-head { margin: 0 0 9px; }
+
+/* Text: a part to a row, its name above its controls, the controls in the
+   same columns on every row so the parts read against each other. */
+.rf-type { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.rf-type > li { display: flex; flex-direction: column; gap: 6px; padding: 9px 0; }
+.rf-type > li + li { border-top: 1px solid var(--border); }
+.rf-type > li:first-child { padding-top: 0; }
+.rf-type-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 22px; }
+.rf-type-head strong { font-size: 12px; font-weight: 620; color: var(--text); }
+.rf-type-restore {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; font-size: 11px; font-weight: 600;
+  background: transparent; color: var(--muted); border: 0; border-radius: 6px; box-shadow: none;
+}
+.rf-type-restore:hover { background: var(--overlay-2); color: var(--text); box-shadow: none; }
+.rf-type-controls { display: grid; grid-template-columns: minmax(108px, 1fr) auto auto auto; align-items: center; gap: 8px; }
+.rf-type-controls select { min-width: 0; padding: 5px 8px; font-size: 12px; }
+.rf-type-size { display: inline-flex; align-items: center; gap: 5px; }
+.rf-type-size input { width: 60px; padding: 5px 7px; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.rf-type-size span { font-size: 11px; color: var(--faint); }
+input.rf-type-colour { width: 34px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 7px;
+  background: none; cursor: pointer; display: block; }
+/* A slider's value keeps its own case beneath an upper-case label. */
+.rf-range-value { font-weight: 650; text-transform: none; letter-spacing: 0; color: var(--text); }
+
+/* Small square buttons that hold a state: bold, alignment, the order of a part. */
+.rf-toggles { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.rf-toggle {
+  display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0;
+  background: transparent; color: var(--muted); border: 0; border-radius: 0; box-shadow: none;
+}
+.rf-toggles .rf-toggle + .rf-toggle { border-left: 1px solid var(--border); }
+.rf-toggle:hover:not(:disabled) { background: var(--overlay-2); color: var(--text); box-shadow: none; }
+.rf-toggle[aria-pressed="true"], .rf-toggle[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-bright); }
+.rf-toggle:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
+
+/* Layout: the page from the top, the fixed parts set apart from those that move. */
+.rf-parts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.rf-parts > li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px;
+  padding: 6px 8px 6px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface);
+  font-size: 12px; min-height: 42px;
+}
+.rf-parts > li.is-fixed { background: var(--overlay-1); border-style: dashed; grid-template-columns: minmax(0, 1fr); }
+.rf-parts > li.is-space { background: transparent; border-style: dashed; }
+.rf-parts > li.is-off .rf-parts-name strong { color: var(--muted); }
+.rf-parts-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.rf-parts-name strong { display: flex; align-items: center; gap: 7px; font-weight: 620; }
+.rf-parts-name .mw-sub { margin: 0; }
+.rf-parts-move { display: inline-flex; gap: 4px; }
+.rf-parts-move .rf-toggle { border: 1px solid var(--border); border-radius: 8px; }
+.rf-toggle:disabled { opacity: 0.35; cursor: not-allowed; }
+
+@media (max-width: 1240px) {
+  .rf-design-preview { position: static; }
+  .rf-design-preview > .mw-panel { max-height: none; }
+  .rf-design-preview .rf-sheet.tall { height: 620px; }
+}
+
 /* ==========================================================================
    The print window
    --------------------------------------------------------------------------

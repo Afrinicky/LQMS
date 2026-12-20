@@ -4,12 +4,14 @@ import { api, apiRead, errorText, API_BASE, getToken } from '../../services/api'
 import { usePermissions } from '../../hooks/usePermissions';
 import { openPrintable } from '../../services/xlsx';
 import {
-  REPORT_COLUMN_LABELS, REPORT_SWITCHES, ageToDays, describeAgeBand,
+  DEFAULT_LAYOUT, DEFAULT_TEXT_STYLES, REPORT_COLUMN_LABELS, REPORT_SWITCHES, SWITCH_GROUPS, SWITCH_GROUP_LABELS,
+  TEXT_PARTS, ageToDays, describeAgeBand, isPlainTextStyle,
   type AgeUnit, type ReportColumn, type ReportTemplate,
 } from '../../../shared/constants/labReport';
 import { PATIENT_DETAIL_LABELS, type PatientDetail, type ReportTest } from '../../../shared/constants/reportTests';
 import { Facts, Field, Note, Panel, Pick, Switch, when, type SectionProps } from './shared';
 import TextField from '../ui/TextField';
+import { Arrangement, PictureSizes, TextStyles } from './ReportDesignParts';
 
 /**
  * Every transmitted result, as the document the laboratory issues.
@@ -630,33 +632,55 @@ function ReferenceRanges({ reference, mayEdit, busy, setBusy, onError, onNotice 
  * document the printer and the Word export are built from, so a design is
  * judged on the thing itself rather than on an approximation of it.
  */
-function Sheet({ html, title, tall }: { html: string; title: string; tall?: boolean }) {
+function Sheet({ html, title, tall, fit }: { html: string; title: string; tall?: boolean; fit?: boolean }) {
   /*
    * The frame is as tall as the document, so a report of several pages is
-   * read by scrolling the panel rather than a frame inside it.
+   * read by scrolling the panel rather than a frame inside it. Set to fit, the
+   * page is drawn as wide as the panel allows, so none of it is cut off.
    */
   const frame = useRef<HTMLIFrameElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(SHEET_HEIGHT);
+  const [scale, setScale] = useState(SHEET_SCALE);
   const measure = useCallback(() => {
     const next = frame.current?.contentDocument?.documentElement?.scrollHeight ?? 0;
     setHeight(Math.max(SHEET_HEIGHT, next));
   }, []);
+  useEffect(() => {
+    const node = box.current;
+    if (!fit || !node) return;
+    const observer = new ResizeObserver(() => {
+      // The room inside the border and beside the scroll bar.
+      const room = node.clientWidth;
+      if (room > 0) setScale(Math.min(SHEET_SCALE, room / SHEET_WIDTH));
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [fit]);
   return (
-    <div className={`rf-sheet${tall ? ' tall' : ''}`}>
-      <div className="rf-sheet-inner" style={{ height: Math.ceil(height * SHEET_SCALE) }}>
-        <iframe ref={frame} className="rf-preview" title={title} srcDoc={html} style={{ height }} onLoad={measure} />
+    <div ref={box} className={`rf-sheet${tall ? ' tall' : ''}`}>
+      <div className="rf-sheet-inner" style={{ height: Math.ceil(height * scale), ...(fit ? { width: Math.floor(SHEET_WIDTH * scale) } : {}) }}>
+        <iframe ref={frame} className="rf-preview" title={title} srcDoc={html} onLoad={measure}
+          style={{ height, ...(fit ? { transform: `scale(${scale})` } : {}) }} />
       </div>
     </div>
   );
 }
 
 /** The preview's size and scale, as `.rf-preview` sets them. */
+const SHEET_WIDTH = 832;
 const SHEET_HEIGHT = 1176;
 const SHEET_SCALE = 0.68;
 
 /* ============================================================================
    Design
    ========================================================================= */
+const DESIGN_SECTIONS = ['Letterhead', 'Contents', 'Text', 'Layout'] as const;
+type DesignSection = (typeof DESIGN_SECTIONS)[number];
+
+/** How long typing or dragging pauses before the preview is drawn again. */
+const PREVIEW_PAUSE_MS = 280;
+
 function Design({ template, reference, mayDesign, busy, setBusy, onError, onNotice, onSaved, sampleId }: {
   template: ReportTemplate | null;
   reference: Reference | null;
@@ -669,23 +693,44 @@ function Design({ template, reference, mayDesign, busy, setBusy, onError, onNoti
   sampleId: number | null;
 }) {
   const [draft, setDraft] = useState<ReportTemplate | null>(template);
+  const [section, setSection] = useState<DesignSection>('Letterhead');
   const [preview, setPreview] = useState('');
+  const [drawing, setDrawing] = useState(false);
+  const [failed, setFailed] = useState(false);
+  /** Asks for the preview again without a change to the design: a result may have changed. */
+  const [redraw, setRedraw] = useState(0);
   const logoInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => { setDraft(template); }, [template]);
 
-  const refresh = useCallback(async () => {
-    if (!sampleId) { setPreview(''); return; }
-    try {
-      const token = getToken();
-      const response = await fetch(`${API_BASE}/transmission-reports/${sampleId}/print?toolbar=0`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
-      setPreview(response.ok ? await response.text() : '');
-    } catch { setPreview(''); }
-  }, [sampleId]);
+  /*
+   * The preview is the design as it stands on screen, saved or not, drawn by
+   * the host on the most recent result once a change pauses. A newer change
+   * cancels a drawing still under way, so the preview never steps back.
+   */
+  useEffect(() => {
+    if (!sampleId || !draft) { setPreview(''); return; }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setDrawing(true);
+        try {
+          const token = getToken();
+          const response = await fetch(`${API_BASE}/transmission-reports/templates/preview`, {
+            method: 'POST',
+            signal: controller.signal,
+            headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+            body: JSON.stringify({ id: sampleId, template: draft }),
+          });
+          if (response.ok) { setPreview(await response.text()); setFailed(false); } else setFailed(true);
+        } catch { /* cancelled by a newer change, or the host is away: the last preview stays */ }
+        finally { if (!controller.signal.aborted) setDrawing(false); }
+      })();
+    }, PREVIEW_PAUSE_MS);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [draft, sampleId, redraw]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(template), [draft, template]);
 
   if (!draft) return <Note>The report template could not be read.</Note>;
   const set = (patch: Partial<ReportTemplate>) => setDraft(current => (current ? { ...current, ...patch } : current));
@@ -699,7 +744,6 @@ function Design({ template, reference, mayDesign, busy, setBusy, onError, onNoti
       });
       onSaved(saved);
       onNotice('The report design was saved. It applies to every report from now on.');
-      await refresh();
     } catch (e) { onError(errorText(e)); }
     finally { setBusy(null); }
   }
@@ -718,91 +762,173 @@ function Design({ template, reference, mayDesign, busy, setBusy, onError, onNoti
       : draft.columns.filter(c => c !== column),
   });
 
+  const styled = TEXT_PARTS.some(part => !isPlainTextStyle(draft.textStyles[part]));
+  const arranged = JSON.stringify(draft.layout) !== JSON.stringify(DEFAULT_LAYOUT);
+
   return (
-    <div className="rf-report-split">
-      <div className="mw-main">
-        <Panel title="Letterhead" subtitle="The lines above the title, exactly as they should print.">
-          <div className="mw-grid">
-            <Field label="Owning body" value={draft.organisation} onValue={v => set({ organisation: v })} placeholder="National Catholic Health Service" wide />
-            <Field label="Facility" value={draft.facility} onValue={v => set({ facility: v })} placeholder="St. Elizabeth Catholic Hospital" wide />
-            <Field label="Address" value={draft.addressLine} onValue={v => set({ addressLine: v })} placeholder="P.O. Box 4, Hwidiem, B/A — Goaso Diocese" wide />
-            <Field label="Contact" value={draft.contactLine} onValue={v => set({ contactLine: v })} placeholder="Telephone · email" wide />
-            <Field label="Report title" value={draft.reportTitle} onValue={v => set({ reportTitle: v })}
-              placeholder="Left blank, the analyser’s section names it" hint="e.g. HAEMATOLOGY REPORT" wide />
-            <div className="mw-actions">
-              <button className="btn ghost" onClick={() => logoInput.current?.click()}><Upload size={13} /> Crest or logo</button>
-              {draft.logoDataUri && <img className="rf-logo" src={draft.logoDataUri} alt="" />}
-              {draft.logoDataUri && <button className="btn ghost" onClick={() => set({ logoDataUri: null })}>Remove</button>}
-              <input ref={logoInput} type="file" accept="image/*" hidden
-                onChange={e => { const file = e.target.files?.[0]; if (file) readLogo(file); e.target.value = ''; }} />
-            </div>
-          </div>
-        </Panel>
-
-        <Panel title="Appearance">
-          <div className="mw-grid">
-            <Pick label="Header" value={draft.headerStyle} onValue={v => set({ headerStyle: v as ReportTemplate['headerStyle'] })} options={reference?.headerStyles ?? []} />
-            <Pick label="Typeface" value={draft.font} onValue={v => set({ font: v as ReportTemplate['font'] })} options={reference?.fonts ?? []} />
-            <Pick label="Paper" value={draft.paper} onValue={v => set({ paper: v as ReportTemplate['paper'] })} options={reference?.papers ?? []} />
-            <Pick label="Density" value={draft.density} onValue={v => set({ density: v as ReportTemplate['density'] })} options={reference?.densities ?? []} />
-            <label>
-              <span>Accent colour</span>
-              <input type="color" value={draft.accentColour} onChange={e => set({ accentColour: e.target.value })} />
-            </label>
-            <label>
-              <span>Text colour</span>
-              <input type="color" value={draft.textColour} onChange={e => set({ textColour: e.target.value })} />
-            </label>
-            <Field label="Margin (mm)" type="number" value={String(draft.marginMm)} onValue={v => set({ marginMm: Number(v) || 13 })} />
-            <Field label="Watermark" value={draft.watermark} onValue={v => set({ watermark: v })} placeholder="e.g. COPY" />
-          </div>
-        </Panel>
-
-        <Panel title="What the report carries">
-          <div className="mw-grid">
-            {(reference?.columns ?? []).map(column => (
-              <Switch key={column.key}
-                label={REPORT_COLUMN_LABELS[column.key] ?? column.label}
-                checked={draft.columns.includes(column.key)}
-                disabled={column.required}
-                onChange={on => toggleColumn(column.key, on)} />
-            ))}
-            {REPORT_SWITCHES.map(item => (
-              <Switch key={item.key} label={item.label} checked={Boolean(draft[item.key])}
-                onChange={v => set({ [item.key]: v } as Partial<ReportTemplate>)} />
-            ))}
-            <Field label="Signature line reads" value={draft.signatureLine} onValue={v => set({ signatureLine: v })} />
-            <Field label="Footer" value={draft.footerText} onValue={v => set({ footerText: v })} area wide />
-            <Field label="Disclaimer" value={draft.disclaimer} onValue={v => set({ disclaimer: v })} area wide />
-            <div className="mw-actions">
-              <button className="btn" onClick={() => void save()} disabled={!mayDesign || busy === 'template'}>
-                {busy === 'template' ? <Loader2 size={13} className="spin" /> : null} Save design
-              </button>
-              <button className="btn ghost" onClick={() => setDraft(template)}>Discard changes</button>
-            </div>
-          </div>
-          <Note>
-            The design changes how a report looks and nothing about what it says. Values, units and analyser flags
-            always print as they were received.
-          </Note>
-          <Note>
-            The analyser’s graphs are switched on for each examination under Tests, and for each analyser on its
-            Analyser Links entry. They print where both are on.
-          </Note>
-        </Panel>
+    <>
+      <div className="rf-design-bar">
+        <div className="tabs sub" role="tablist" aria-label="Parts of the design">
+          {DESIGN_SECTIONS.map(name => (
+            <button key={name} type="button" role="tab" aria-selected={section === name}
+              className={section === name ? 'active' : ''} onClick={() => setSection(name)}>{name}</button>
+          ))}
+        </div>
+        <div className="rf-design-actions">
+          {dirty && <span className="rf-design-state">Changes not saved</span>}
+          <button className="btn ghost" onClick={() => setDraft(template)} disabled={!dirty || busy === 'template'}>
+            Discard changes
+          </button>
+          <button className="btn" onClick={() => void save()} disabled={!mayDesign || busy === 'template'}>
+            {busy === 'template' ? <Loader2 size={13} className="spin" /> : null} Save design
+          </button>
+        </div>
       </div>
 
-      <div className="mw-main">
-        <Panel
-          title="Preview"
-          subtitle="The most recent transmitted result, as it will print."
-          actions={<button className="btn ghost" onClick={() => void refresh()}><Image size={13} /> Refresh</button>}
-        >
-          {preview ? <Sheet html={preview} title="Report preview" tall />
-            : <Note>Save the design, or choose a result on the Reports tab, to see a preview.</Note>}
-        </Panel>
+      <div className="rf-report-split">
+        <div className="mw-main">
+          {section === 'Letterhead' && (
+            <>
+              <Panel title="Letterhead" subtitle="The lines above the title, exactly as they should print.">
+                <div className="mw-grid">
+                  <Field label="Owning body" value={draft.organisation} onValue={v => set({ organisation: v })} placeholder="National Catholic Health Service" wide />
+                  <Field label="Facility" value={draft.facility} onValue={v => set({ facility: v })} placeholder="St. Elizabeth Catholic Hospital" wide />
+                  <Field label="Address" value={draft.addressLine} onValue={v => set({ addressLine: v })} placeholder="P.O. Box 4, Hwidiem, B/A — Goaso Diocese" wide />
+                  <Field label="Contact" value={draft.contactLine} onValue={v => set({ contactLine: v })} placeholder="Telephone · email" wide />
+                  <Field label="Report title" value={draft.reportTitle} onValue={v => set({ reportTitle: v })}
+                    placeholder="Left blank, the analyser’s section names it" hint="e.g. HAEMATOLOGY REPORT" wide />
+                  <div className="mw-actions">
+                    <button className="btn ghost" onClick={() => logoInput.current?.click()}><Upload size={13} /> Crest or logo</button>
+                    {draft.logoDataUri && <img className="rf-logo" src={draft.logoDataUri} alt="" />}
+                    {draft.logoDataUri && <button className="btn ghost" onClick={() => set({ logoDataUri: null })}>Remove</button>}
+                    <input ref={logoInput} type="file" accept="image/*" hidden
+                      onChange={e => { const file = e.target.files?.[0]; if (file) readLogo(file); e.target.value = ''; }} />
+                  </div>
+                </div>
+              </Panel>
+
+              <Panel title="Appearance">
+                <div className="mw-grid">
+                  <Pick label="Header" value={draft.headerStyle} onValue={v => set({ headerStyle: v as ReportTemplate['headerStyle'] })} options={reference?.headerStyles ?? []} />
+                  <Pick label="Typeface" value={draft.font} onValue={v => set({ font: v as ReportTemplate['font'] })} options={reference?.fonts ?? []} />
+                  <Pick label="Paper" value={draft.paper} onValue={v => set({ paper: v as ReportTemplate['paper'] })} options={reference?.papers ?? []} />
+                  <Pick label="Density" value={draft.density} onValue={v => set({ density: v as ReportTemplate['density'] })} options={reference?.densities ?? []} />
+                  <label>
+                    <span>Accent colour</span>
+                    <input type="color" value={draft.accentColour} onChange={e => set({ accentColour: e.target.value })} />
+                  </label>
+                  <label>
+                    <span>Text colour</span>
+                    <input type="color" value={draft.textColour} onChange={e => set({ textColour: e.target.value })} />
+                  </label>
+                  <Field label="Margin (mm)" type="number" value={String(draft.marginMm)} onValue={v => set({ marginMm: Number(v) || 13 })} />
+                  <Field label="Watermark" value={draft.watermark} onValue={v => set({ watermark: v })} placeholder="e.g. COPY" />
+                </div>
+              </Panel>
+            </>
+          )}
+
+          {section === 'Contents' && (
+            <Panel title="What the report carries" subtitle="Grouped as the report prints them, from the top of the page. A part switched off is left off every report.">
+              {SWITCH_GROUPS.map(group => (
+                <div key={group} className="rf-switch-group">
+                  <h5 className="mw-side-head">{SWITCH_GROUP_LABELS[group]}</h5>
+                  <div className="mw-grid">
+                    {group === 'results' && (reference?.columns ?? []).map(column => (
+                      <Switch key={column.key}
+                        label={`${REPORT_COLUMN_LABELS[column.key] ?? column.label} column`}
+                        checked={draft.columns.includes(column.key)}
+                        disabled={column.required}
+                        onChange={on => toggleColumn(column.key, on)} />
+                    ))}
+                    {REPORT_SWITCHES.filter(item => item.group === group).map(item => (
+                      <Switch key={item.key} label={item.label} checked={draft[item.key]}
+                        onChange={v => set({ [item.key]: v } as Partial<ReportTemplate>)} />
+                    ))}
+                    {group === 'release' && (
+                      <>
+                        <Field label="Signature line reads" value={draft.signatureLine} onValue={v => set({ signatureLine: v })} />
+                        <Field label="Disclaimer" value={draft.disclaimer} onValue={v => set({ disclaimer: v })} area wide />
+                      </>
+                    )}
+                    {group === 'footer' && (
+                      <Field label="Footer" value={draft.footerText} onValue={v => set({ footerText: v })} area wide />
+                    )}
+                  </div>
+                </div>
+              ))}
+              <Note>
+                The design changes how a report looks and nothing about what it says. Values, units and analyser flags
+                always print as they were received.
+              </Note>
+              <Note>
+                The analyser’s graphs print where they are switched on here, for the examination under Tests, and for
+                the analyser on its Analyser Links entry.
+              </Note>
+            </Panel>
+          )}
+
+          {section === 'Text' && (
+            <Panel
+              title="Text"
+              subtitle="The typeface, size, colour and emphasis of each part. A part left as it is keeps the design’s own."
+              actions={(
+                <button className="btn ghost" disabled={!styled} onClick={() => set({ textStyles: DEFAULT_TEXT_STYLES })}>
+                  Restore all as designed
+                </button>
+              )}
+            >
+              <TextStyles draft={draft} set={set} />
+              <Note>
+                Each examination still prints on one page. A page that would run over is drawn smaller to fit.
+              </Note>
+            </Panel>
+          )}
+
+          {section === 'Layout' && (
+            <>
+              <Panel
+                title="Arrangement"
+                subtitle="The parts of each page, from the top. Move a part up or down, and set where its content sits."
+                actions={(
+                  <button className="btn ghost" disabled={!arranged} onClick={() => set({ layout: DEFAULT_LAYOUT })}>
+                    Restore the standard layout
+                  </button>
+                )}
+              >
+                <Arrangement draft={draft} set={set} />
+              </Panel>
+              <Panel title="Sizes" subtitle="The pictures on the page.">
+                <PictureSizes draft={draft} set={set} />
+                <Note>
+                  Each examination still prints on one page. A page that would run over is drawn smaller to fit.
+                </Note>
+              </Panel>
+            </>
+          )}
+        </div>
+
+        <div className="mw-main rf-design-preview">
+          <Panel
+            title="Preview"
+            subtitle={dirty
+              ? 'The most recent transmitted result, with the changes not yet saved.'
+              : 'The most recent transmitted result, as it will print.'}
+            actions={(
+              <>
+                {drawing && <span className="rf-design-state"><Loader2 size={12} className="spin" /> Updating</span>}
+                <button className="btn ghost" onClick={() => setRedraw(n => n + 1)}><Image size={13} /> Refresh</button>
+              </>
+            )}
+          >
+            {preview ? <Sheet html={preview} title="Report preview" tall fit />
+              : !sampleId ? <Note>The preview is drawn on a transmitted result. None has been received yet.</Note>
+              : failed ? <Note tone="warn">The preview could not be drawn. Refresh to try again.</Note>
+              : <Note><Loader2 size={13} className="spin" /> Drawing the preview…</Note>}
+          </Panel>
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 

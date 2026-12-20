@@ -9295,6 +9295,20 @@ CREATE TABLE IF NOT EXISTS rf_report_patients (
       // template still on the old standard moves with it, once; the centred
       // heading remains a choice under Design.
       if (first) database.exec("UPDATE rf_report_templates SET header_style = 'letterhead' WHERE header_style = 'centred'");
+
+      // What a laboratory may leave off its report, each on as the report has
+      // always printed it.
+      const lines: string[] = [
+        'show_graphs', 'show_report_title', 'show_birth_date', 'show_ward', 'show_requested_by', 'show_collected',
+        'show_analysed', 'show_specimen', 'show_test_method', 'show_analyser_name',
+      ];
+      for (const column of lines) {
+        if (!templates.has(column)) database.exec(`ALTER TABLE rf_report_templates ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 1`);
+      }
+      // JSON: the typeface, size, colour and emphasis of each part, and the
+      // order, alignment and picture sizes of the page. Blank is the design's own.
+      if (!templates.has('text_styles')) database.exec('ALTER TABLE rf_report_templates ADD COLUMN text_styles TEXT');
+      if (!templates.has('layout')) database.exec('ALTER TABLE rf_report_templates ADD COLUMN layout TEXT');
     }
   }
 

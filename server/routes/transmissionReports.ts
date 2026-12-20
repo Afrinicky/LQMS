@@ -9,6 +9,7 @@
  *   GET  /transmission-reports/export.docx   Word
  *   GET  /transmission-reports/export.xlsx   Excel
  *   GET/PUT/POST /transmission-reports/templates   how the report looks
+ *   POST /transmission-reports/templates/preview   a design not yet saved, drawn on one result
  *   GET/POST/PUT/DELETE /transmission-reports/tests   the examinations a report is laid out by
  *   GET/PUT /transmission-reports/:id/patient   patient details entered by hand
  *   GET  /transmission-reports/qr/:token   the report a printed QR code names
@@ -36,12 +37,13 @@ import { audit } from '../services/auditService.js';
 import { buildWorkbook, sendWorkbook } from '../utils/xlsxRegister.js';
 import { buildDocxFromHtml } from '../utils/documentBuild.js';
 import {
-  REPORT_HEADERS, collectReport, loadTemplate, renderReportDocument, reportFilename, reportRows,
+  REPORT_HEADERS, collectReport, loadTemplate, registeredFacility, renderReportDocument, reportFilename, reportRows,
+  templateFromRow,
 } from '../services/labReport.js';
 import {
   AGE_UNITS, DEFAULT_TEMPLATE, DENSITIES, FONT_CHOICES, HEADER_STYLES, HEADER_STYLE_LABELS,
   PAPER_SIZES, RANGE_SEXES, RANGE_SEX_LABELS, REPORT_COLUMNS, REPORT_COLUMN_LABELS,
-  REQUIRED_COLUMNS, DENSITY_LABELS, describeAgeBand,
+  REQUIRED_COLUMNS, DENSITY_LABELS, describeAgeBand, normaliseLayout, normaliseTextStyles,
   type ReportColumn,
 } from '../../shared/constants/labReport.js';
 import { ANALYTE_DICTIONARY } from '../../shared/constants/formIntelligence.js';
@@ -237,6 +239,14 @@ function prepared(db: any, report: NonNullable<ReturnType<typeof collectReport>>
     examinations,
     release: report.release ? { ...report.release, signature: null } : null,
     withdrawal: lastWithdrawal(db, report.id),
+    // What the report design prints, so a detail it leaves off is not asked for as if it would print.
+    design: (() => {
+      const template = loadTemplate(db, null);
+      return {
+        birthDate: template.showBirthDate, ward: template.showWard, doctor: template.showRequestedBy,
+        collected: template.showCollected, graphs: template.showGraphs,
+      };
+    })(),
   };
 }
 
@@ -358,10 +368,44 @@ export function transmissionReportRoutes() {
       showComment: body?.showComment === false ? 0 : 1,
       showEndOfReport: body?.showEndOfReport === false ? 0 : 1,
       showProvenance: body?.showProvenance === false ? 0 : 1,
+      // On unless switched off: what the report has always carried.
+      showGraphs: body?.showGraphs === false ? 0 : 1,
+      showReportTitle: body?.showReportTitle === false ? 0 : 1,
+      showBirthDate: body?.showBirthDate === false ? 0 : 1,
+      showWard: body?.showWard === false ? 0 : 1,
+      showRequestedBy: body?.showRequestedBy === false ? 0 : 1,
+      showCollected: body?.showCollected === false ? 0 : 1,
+      showAnalysed: body?.showAnalysed === false ? 0 : 1,
+      showSpecimen: body?.showSpecimen === false ? 0 : 1,
+      showTestMethod: body?.showTestMethod === false ? 0 : 1,
+      showAnalyserName: body?.showAnalyserName === false ? 0 : 1,
       watermark: text(body?.watermark, 40),
       disclaimer: text(body?.disclaimer, 500),
+      // Read through the same rules as a stored design, so nothing reaches the
+      // page's stylesheet that is not a known typeface, a size or a colour.
+      textStyles: JSON.stringify(normaliseTextStyles(body?.textStyles)),
+      layout: JSON.stringify(normaliseLayout(body?.layout)),
     };
   }
+
+  /** The columns each part of the payload is stored in. */
+  const TEMPLATE_COLUMNS: Array<[column: string, key: keyof ReturnType<typeof templatePayload>]> = [
+    ['name', 'name'], ['organisation', 'organisation'], ['facility', 'facility'], ['address_line', 'addressLine'],
+    ['contact_line', 'contactLine'], ['report_title', 'reportTitle'], ['footer_text', 'footerText'],
+    ['logo_data_uri', 'logoDataUri'], ['accent_colour', 'accentColour'], ['text_colour', 'textColour'],
+    ['header_style', 'headerStyle'], ['font', 'font'], ['paper', 'paper'], ['density', 'density'],
+    ['margin_mm', 'marginMm'], ['columns', 'columns'], ['show_logo', 'showLogo'], ['show_flag_legend', 'showFlagLegend'],
+    ['show_instrument_messages', 'showInstrumentMessages'], ['show_signature', 'showSignature'],
+    ['signature_line', 'signatureLine'], ['show_delivery_state', 'showDeliveryState'],
+    ['show_range_population', 'showRangePopulation'], ['show_barcode', 'showBarcode'], ['show_qr', 'showQr'],
+    ['show_crest_watermark', 'showCrestWatermark'], ['show_methods', 'showMethods'],
+    ['show_interpretation', 'showInterpretation'], ['show_comment', 'showComment'],
+    ['show_end_of_report', 'showEndOfReport'], ['show_provenance', 'showProvenance'], ['show_graphs', 'showGraphs'],
+    ['show_report_title', 'showReportTitle'], ['show_birth_date', 'showBirthDate'], ['show_ward', 'showWard'],
+    ['show_requested_by', 'showRequestedBy'], ['show_collected', 'showCollected'], ['show_analysed', 'showAnalysed'],
+    ['show_specimen', 'showSpecimen'], ['show_test_method', 'showTestMethod'], ['show_analyser_name', 'showAnalyserName'],
+    ['watermark', 'watermark'], ['disclaimer', 'disclaimer'], ['text_styles', 'textStyles'], ['layout', 'layout'],
+  ];
 
   /** Save the appearance. The default template is created on first save. */
   router.put('/templates/:code', requirePermission(F, 'edit'), (req, res) => {
@@ -405,9 +449,38 @@ export function transmissionReportRoutes() {
         WHERE template_code = ?`)
       .run(payload.showBarcode, payload.showQr, payload.showCrestWatermark, payload.showMethods,
         payload.showInterpretation, payload.showComment, payload.showEndOfReport, payload.showProvenance, code);
+    // What may be left off, the text styles and the layout, likewise.
+    db.prepare(`UPDATE rf_report_templates SET show_graphs = ?, show_report_title = ?, show_birth_date = ?,
+        show_ward = ?, show_requested_by = ?, show_collected = ?, show_analysed = ?, show_specimen = ?,
+        show_test_method = ?, show_analyser_name = ?, text_styles = ?, layout = ?
+        WHERE template_code = ?`)
+      .run(payload.showGraphs, payload.showReportTitle, payload.showBirthDate, payload.showWard,
+        payload.showRequestedBy, payload.showCollected, payload.showAnalysed, payload.showSpecimen,
+        payload.showTestMethod, payload.showAnalyserName, payload.textStyles, payload.layout, code);
 
     audit(req, { action: 'update', entity: 'rf_report_templates', entityId: code, newValue: { name: payload.name, paper: payload.paper } });
     res.json(loadTemplate(db, code));
+  });
+
+  /**
+   * A design not yet saved, drawn on a transmitted result, so the Design tab
+   * shows each change as it is made. Nothing is stored, and as the design is
+   * being judged rather than a report issued, it is not recorded as a print.
+   */
+  router.post('/templates/preview', requirePermission(F, 'print'), (req, res) => {
+    const db = getDb();
+    const id = Number(req.body?.id);
+    const report = Number.isInteger(id) && id > 0 ? collectReport(db, id) : null;
+    if (!report) return res.status(404).send('That transmission is not on the record.');
+    const saved = loadTemplate(db, text(req.body?.template?.templateCode, 40));
+    const payload = templatePayload(req.body?.template);
+    const row: Record<string, unknown> = { id: saved.id ?? null, template_code: saved.templateCode, is_default: saved.isDefault ? 1 : 0 };
+    for (const [column, key] of TEMPLATE_COLUMNS) row[column] = payload[key];
+    // A facility left blank prints the laboratory's registered name, as it does once saved.
+    const template = templateFromRow(row, registeredFacility(db));
+    if (template.showQr) report.link = reportLink(req, report.id);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(renderReportDocument([report], template, { toolbar: false, printedBy: printedBy(req) }));
   });
 
   /* ======================================================================

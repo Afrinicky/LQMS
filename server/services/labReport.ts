@@ -37,8 +37,9 @@
  * one, and every machine already has a PDF printer.
  */
 import {
-  DEFAULT_TEMPLATE, REPORT_COLUMN_LABELS, ageInDays, flagMeaning, fontStack, outsideRange, pickRange,
-  type ReferenceRange, type ReportColumn, type ReportTemplate,
+  DEFAULT_TEMPLATE, REPORT_COLUMN_LABELS, TEXT_FONTS, ageInDays, flagMeaning, fontStack, normaliseLayout,
+  normaliseTextStyles, outsideRange, pickRange, textDefaults,
+  type LayoutPart, type ReferenceRange, type ReportColumn, type ReportTemplate, type TextPart,
 } from '../../shared/constants/labReport.js';
 import {
   OTHER_EXAMINATIONS, PATIENT_DETAIL_LABELS, groupByTest, parameterKey,
@@ -870,13 +871,23 @@ export function loadTemplate(db: DB, code?: string | null): ReportTemplate {
       : db.prepare('SELECT * FROM rf_report_templates ORDER BY is_default DESC, id LIMIT 1').get();
   } catch { row = null; }
 
-  let facility = '';
-  try {
-    facility = String((db.prepare('SELECT facility_name FROM laboratory_profile WHERE id = 1').get() as any)?.facility_name ?? '');
-  } catch { /* a report without a facility name still prints */ }
-
+  const facility = registeredFacility(db);
   if (!row) return { ...DEFAULT_TEMPLATE, facility: DEFAULT_TEMPLATE.facility || facility };
+  return templateFromRow(row, facility);
+}
 
+/** The laboratory's registered name, which a template with no facility of its own prints. */
+export function registeredFacility(db: DB): string {
+  try {
+    return String((db.prepare('SELECT facility_name FROM laboratory_profile WHERE id = 1').get() as any)?.facility_name ?? '');
+  } catch { return ''; /* a report without a facility name still prints */ }
+}
+
+/**
+ * A template from its row: as stored, or as a design not yet saved, which the
+ * Design tab previews in the same columns.
+ */
+export function templateFromRow(row: any, facility = ''): ReportTemplate {
   const columns = (() => {
     try { return JSON.parse(row.columns ?? '') as ReportColumn[]; } catch { return DEFAULT_TEMPLATE.columns; }
   })();
@@ -917,8 +928,20 @@ export function loadTemplate(db: DB, code?: string | null): ReportTemplate {
     showComment: on(row.show_comment, DEFAULT_TEMPLATE.showComment),
     showEndOfReport: on(row.show_end_of_report, DEFAULT_TEMPLATE.showEndOfReport),
     showProvenance: on(row.show_provenance, DEFAULT_TEMPLATE.showProvenance),
+    showGraphs: on(row.show_graphs, DEFAULT_TEMPLATE.showGraphs),
+    showReportTitle: on(row.show_report_title, DEFAULT_TEMPLATE.showReportTitle),
+    showBirthDate: on(row.show_birth_date, DEFAULT_TEMPLATE.showBirthDate),
+    showWard: on(row.show_ward, DEFAULT_TEMPLATE.showWard),
+    showRequestedBy: on(row.show_requested_by, DEFAULT_TEMPLATE.showRequestedBy),
+    showCollected: on(row.show_collected, DEFAULT_TEMPLATE.showCollected),
+    showAnalysed: on(row.show_analysed, DEFAULT_TEMPLATE.showAnalysed),
+    showSpecimen: on(row.show_specimen, DEFAULT_TEMPLATE.showSpecimen),
+    showTestMethod: on(row.show_test_method, DEFAULT_TEMPLATE.showTestMethod),
+    showAnalyserName: on(row.show_analyser_name, DEFAULT_TEMPLATE.showAnalyserName),
     watermark: row.watermark ?? '',
     disclaimer: row.disclaimer ?? '',
+    textStyles: normaliseTextStyles(row.text_styles),
+    layout: normaliseLayout(row.layout),
     isDefault: Number(row.is_default) === 1,
   };
 }
@@ -1078,17 +1101,17 @@ function identityBlock(data: ReportData, section: ReportSection, template: Repor
     <div class="name">${valueCell(p.patientName, hand('patientName'))}</div>
     <div class="agesex">${ageSex.length ? `${ageSex.map(esc).join(' · ')}${ageSexHand ? '<em class="byhand">by hand</em>' : ''}` : dash}</div>
     ${line(PATIENT_DETAIL_LABELS.patientId, valueCell(p.patientId, hand('patientId')))}
-    ${p.birthDate ? line(PATIENT_DETAIL_LABELS.birthDate, valueCell(p.birthDate, hand('birthDate'))) : ''}
+    ${p.birthDate && template.showBirthDate ? line(PATIENT_DETAIL_LABELS.birthDate, valueCell(p.birthDate, hand('birthDate'))) : ''}
   </div>
   <div class="col request">
     ${barcode ? `<div class="barcode"><img src="${barcode}" alt="" /></div>` : ''}
     ${line('Sample No.', show(sample))}
-    ${line('Ward', show(data.specimen.ward))}
-    ${line('Requested by', show(data.specimen.doctor))}
+    ${template.showWard ? line('Ward', show(data.specimen.ward)) : ''}
+    ${template.showRequestedBy ? line('Requested by', show(data.specimen.doctor)) : ''}
   </div>
   <div class="col dates">
-    ${line('Collected', show(minute(data.specimen.collectedAt)))}
-    ${line('Analysed', show(minute(data.runAt ?? data.receivedAt)))}
+    ${template.showCollected ? line('Collected', show(minute(data.specimen.collectedAt))) : ''}
+    ${template.showAnalysed ? line('Analysed', show(minute(data.runAt ?? data.receivedAt))) : ''}
     ${reported}
     ${number}
   </div>
@@ -1097,13 +1120,13 @@ function identityBlock(data: ReportData, section: ReportSection, template: Repor
 }
 
 /** The examination, and what it was measured on and how. */
-function titleBlock(data: ReportData, section: ReportSection): string {
+function titleBlock(data: ReportData, section: ReportSection, template: ReportTemplate): string {
   const analyser = data.instrumentName ?? data.equipmentName ?? data.linkName ?? '';
   const specimen = section.specimen ?? data.specimen.sampleName;
   const facts = [
-    specimen && `<span><b>Specimen</b> ${esc(specimen)}</span>`,
-    section.method && `<span><b>Method</b> ${esc(section.method)}</span>`,
-    analyser && `<span><b>Analyser</b> ${esc(analyser)}</span>`,
+    template.showSpecimen && specimen && `<span><b>Specimen</b> ${esc(specimen)}</span>`,
+    template.showTestMethod && section.method && `<span><b>Method</b> ${esc(section.method)}</span>`,
+    template.showAnalyserName && analyser && `<span><b>Analyser</b> ${esc(analyser)}</span>`,
   ].filter(Boolean).join('');
   return `<div class="titlebar">
   <h1 class="exam">${esc(section.name)}${section.parts > 1 ? ` <span>(part ${section.part} of ${section.parts})</span>` : ''}</h1>
@@ -1226,19 +1249,21 @@ function findingsBlock(section: ReportSection, template: ReportTemplate): string
   return `<section class="messages">${blocks.join('')}${spoken}</section>`;
 }
 
-/** The interpretation set for the examination, and the comment written on this report. */
-function remarksBlock(data: ReportData, section: ReportSection, template: ReportTemplate): string {
-  // Printed once, beneath the last of the examination's results.
+/**
+ * The interpretation set for the examination, or the comment written on this
+ * report. Each is a part of its own, so either can be placed where the
+ * laboratory wants it. Printed once, beneath the last of the examination's
+ * results.
+ */
+function remarkBlock(data: ReportData, section: ReportSection, template: ReportTemplate, which: 'interpretation' | 'comment'): string {
   if (section.part !== section.parts) return '';
-  const blocks: string[] = [];
-  if (template.showInterpretation && section.interpretation) {
-    blocks.push(`<div class="remark"><h4>Interpretation</h4><p>${esc(section.interpretation)}</p></div>`);
+  if (which === 'interpretation') {
+    if (!template.showInterpretation || !section.interpretation) return '';
+    return `<section class="remarks r-interpretation"><div class="remark"><h4>Interpretation</h4><p>${esc(section.interpretation)}</p></div></section>`;
   }
   const comment = data.comments[section.testCode];
-  if (template.showComment && comment) {
-    blocks.push(`<div class="remark"><h4>Comment</h4><p>${esc(comment.text)}</p></div>`);
-  }
-  return blocks.length ? `<section class="remarks">${blocks.join('')}</section>` : '';
+  if (!template.showComment || !comment) return '';
+  return `<section class="remarks r-comment"><div class="remark"><h4>Comment</h4><p>${esc(comment.text)}</p></div></section>`;
 }
 
 /**
@@ -1292,28 +1317,37 @@ function renderSheet(data: ReportData, section: ReportSection, template: ReportT
   const last = context.page === context.pages;
   const crestMark = template.showCrestWatermark && template.logoDataUri
     ? `<div class="crestmark"><img src="${esc(template.logoDataUri)}" alt="" /></div>` : '';
-  const graphs = graphsBlock(section);
-  return `<article class="sheet${dense ? ' dense' : ''} style-${esc(template.headerStyle)}">
-  <div class="page" data-fit-mm="${pageBox(template).contentMm}">
-  ${crestMark}
-  ${template.watermark ? `<div class="watermark">${esc(template.watermark)}</div>` : ''}
-  ${headerBlock(template)}
-  <div class="doctitle">${esc(titleOf(data, template))}</div>
-  ${identityBlock(data, section, template, context)}
-  ${titleBlock(data, section)}
-  <div class="results-area${graphs ? ' with-graphs' : ''}">
+  const graphs = template.showGraphs ? graphsBlock(section) : '';
+
+  // Between the letterhead and the footer, each part where the layout puts it.
+  const part = (name: LayoutPart): string => {
+    switch (name) {
+      case 'title': return template.showReportTitle ? `<div class="doctitle">${esc(titleOf(data, template))}</div>` : '';
+      case 'identity': return identityBlock(data, section, template, context);
+      case 'examination': return titleBlock(data, section, template);
+      case 'results': return `<div class="results-area${graphs ? ' with-graphs' : ''}">
     <div class="table-col">
       ${parameterTable(data, section, template)}
       ${notesBlock(section, template)}
     </div>
     ${graphs}
-  </div>
-  ${findingsBlock(section, template)}
-  ${remarksBlock(data, section, template)}
-  ${template.disclaimer ? `<p class="disclaimer">${esc(template.disclaimer)}</p>` : ''}
-  <div class="grow"></div>
-  ${last && template.showEndOfReport ? '<p class="end"><span>End of report</span></p>' : ''}
-  ${signatureBlock(data, template)}
+  </div>`;
+      case 'messages': return findingsBlock(section, template);
+      case 'interpretation': return remarkBlock(data, section, template, 'interpretation');
+      case 'comment': return remarkBlock(data, section, template, 'comment');
+      case 'disclaimer': return template.disclaimer ? `<p class="disclaimer">${esc(template.disclaimer)}</p>` : '';
+      case 'space': return '<div class="grow"></div>';
+      case 'end': return last && template.showEndOfReport ? '<p class="end"><span>End of report</span></p>' : '';
+      case 'signature': return signatureBlock(data, template);
+    }
+  };
+
+  return `<article class="sheet${dense ? ' dense' : ''} style-${esc(template.headerStyle)}">
+  <div class="page" data-fit-mm="${pageBox(template).contentMm}">
+  ${crestMark}
+  ${template.watermark ? `<div class="watermark">${esc(template.watermark)}</div>` : ''}
+  ${headerBlock(template)}
+  ${template.layout.order.map(part).filter(Boolean).join('\n  ')}
   ${footerBlock(data, template, context)}
   </div>
 </article>`;
@@ -1340,6 +1374,149 @@ function pageBox(template: ReportTemplate): { widthMm: number; heightMm: number;
   const margin = Math.min(30, Math.max(5, Number(template.marginMm) || 13));
   const heightMm = paper.h - 1;
   return { widthMm: paper.w, heightMm, contentMm: Math.round((heightMm - 2 * margin) * 10) / 10 };
+}
+
+/* ============================================================================
+   The design's own settings, as rules added after the standard ones
+   ----------------------------------------------------------------------------
+   Only what was set is written, so a design nobody has adjusted prints exactly
+   as the standard rules draw it. Each selector is at least as specific as the
+   standard rule it replaces, and comes after it.
+   ========================================================================= */
+const round = (value: number) => Math.round(value * 100) / 100;
+const pointsToPx = (points: number) => points * 4 / 3;
+
+/** Every cell of the results table except a flagged one, whose colour and weight say what the flag means. */
+const UNFLAGGED_CELL = '.sheet table.results td:not(.t-high):not(.t-low):not(.t-critical):not(.t-abnormal)';
+
+/**
+ * Where each part's text is drawn. `sizes` holds every element of the part
+ * with its standard size in pixels, the first being the one the size set
+ * names; the others keep their proportion to it.
+ */
+function textTargets(part: TextPart, template: ReportTemplate): {
+  sizes: Array<[string, number]>; colour: string[]; weight: string[]; emphasis: string[]; family: string[];
+} {
+  const letterhead = template.headerStyle === 'letterhead';
+  switch (part) {
+    case 'labName': {
+      const at = ['.sheet .head .fac'];
+      return { sizes: [['.sheet .head .fac', letterhead ? 19 : 15]], colour: at, weight: at, emphasis: at, family: at };
+    }
+    case 'address': {
+      const at = ['.sheet .head .org', '.sheet .head .addr', '.sheet .head .contact'];
+      return {
+        sizes: [['.sheet .head .addr', 9.5], ['.sheet .head .org', letterhead ? 9.5 : 10], ['.sheet .head .contact', 9.5]],
+        colour: at, weight: at, emphasis: at, family: at,
+      };
+    }
+    case 'reportTitle': {
+      const at = ['.sheet .doctitle'];
+      return { sizes: [['.sheet .doctitle', 9.5]], colour: at, weight: at, emphasis: at, family: at };
+    }
+    case 'examHeading': {
+      const at = ['.sheet .exam'];
+      return { sizes: [['.sheet .exam', 14.5], ['.sheet .exam span', 10]], colour: at, weight: at, emphasis: at, family: at };
+    }
+    case 'patient': {
+      const values = ['.sheet .identity .name', '.sheet .identity .agesex', '.sheet .identity .kv strong'];
+      return {
+        sizes: [['.sheet .identity .kv strong', 10], ['.sheet .identity .name', 13.5], ['.sheet .identity .agesex', 10.5],
+          ['.sheet .identity .kv span', 8.5], ['.sheet .identity .byhand', 8]],
+        colour: values, weight: values, emphasis: values, family: ['.sheet .identity'],
+      };
+    }
+    case 'results':
+      return {
+        sizes: [['.sheet table.results td', 10.5], ['.sheet.dense table.results td', 10], ['.sheet table.results th', 8.5],
+          ['.sheet table.results td.c-parameter .sub', 8], ['.sheet table.results td.c-reference .pop', 8]],
+        colour: [UNFLAGGED_CELL], weight: [UNFLAGGED_CELL], emphasis: ['.sheet table.results td'],
+        family: ['.sheet table.results th', '.sheet table.results td'],
+      };
+    case 'remarks':
+      return {
+        sizes: [['.sheet .remark p', 9.5], ['.sheet .remark h4', 8.5]],
+        colour: ['.sheet .remark p'], weight: ['.sheet .remark p'], emphasis: ['.sheet .remark p'], family: ['.sheet .remark'],
+      };
+    case 'signature':
+      return {
+        sizes: [['.sheet .sig-name', 10.5], ['.sheet .sig-role', 9], ['.sheet .sig-when', 8.5], ['.sheet .sig-caption', 8.5]],
+        // "Not authorised" keeps its own muted look, whatever the signer's style.
+        colour: ['.sheet .sig:not(.unsigned) .sig-name', '.sheet .sig-role'],
+        weight: ['.sheet .sig:not(.unsigned) .sig-name'],
+        emphasis: ['.sheet .sig-name', '.sheet .sig-role'], family: ['.sheet .sig'],
+      };
+    case 'footer':
+      return {
+        sizes: [['.sheet .foot', 8.5]],
+        colour: ['.sheet .foot', '.sheet .foot .provenance', '.sheet .foot .delivery', '.sheet .foot .pageno'],
+        weight: ['.sheet .foot'], emphasis: ['.sheet .foot'], family: ['.sheet .foot'],
+      };
+  }
+}
+
+/** The typeface, size, colour and emphasis set for each part. */
+function textCss(template: ReportTemplate): string {
+  const rules: string[] = [];
+  for (const part of Object.keys(template.textStyles) as TextPart[]) {
+    const style = template.textStyles[part];
+    const at = textTargets(part, template);
+    const stack = TEXT_FONTS.find(font => font.key === style.font)?.stack;
+    if (stack) rules.push(`${at.family.join(', ')} { font-family: ${stack}; }`);
+    if (style.size != null) {
+      const scale = pointsToPx(style.size) / at.sizes[0][1];
+      for (const [selector, standard] of at.sizes) rules.push(`${selector} { font-size: ${round(standard * scale)}px; }`);
+      if (part === 'patient') {
+        rules.push(`.sheet .identity .kv span, .sheet .identity .kv strong { line-height: ${round(15 * scale)}px; }`);
+      }
+    }
+    if (style.colour) rules.push(`${at.colour.join(', ')} { color: ${style.colour}; }`);
+    if (style.bold != null && style.bold !== textDefaults(part, template).bold) {
+      rules.push(`${at.weight.join(', ')} { font-weight: ${style.bold ? 700 : 400}; }`);
+    }
+    if (style.italic) rules.push(`${at.emphasis.join(', ')} { font-style: italic; }`);
+    if (style.underline) rules.push(`${at.emphasis.join(', ')} { text-decoration: underline; }`);
+  }
+  return rules.join('\n');
+}
+
+/** Where the parts that can be aligned are set, and the size of each picture. */
+function layoutCss(template: ReportTemplate): string {
+  const { align, sizes } = template.layout;
+  const rules: string[] = [];
+  const flex = { left: 'flex-start', center: 'center', right: 'flex-end' } as const;
+
+  if (align.title !== 'center') rules.push(`.sheet .doctitle { text-align: ${align.title}; }`);
+  if (align.examination !== 'center') {
+    rules.push(`.sheet .titlebar { text-align: ${align.examination}; }`);
+    rules.push(`.sheet .facts { justify-content: ${flex[align.examination]}; }`);
+  }
+  if (align.disclaimer !== 'left') rules.push(`.sheet .disclaimer { text-align: ${align.disclaimer}; }`);
+  // The words sit where they are set, with the rule running to the other side.
+  if (align.end === 'left') rules.push('.sheet .end::before { display: none; }');
+  if (align.end === 'right') rules.push('.sheet .end::after { display: none; }');
+  if (align.signature !== 'right') rules.push(`.sheet .sign { justify-content: ${flex[align.signature]}; }`);
+
+  if (sizes.crest != null) {
+    const mm = sizes.crest;
+    rules.push(`.sheet .head .crest img { max-width: ${mm}mm; max-height: ${mm}mm; }`);
+    rules.push(`.sheet .head.letterhead .crest img { height: ${mm}mm; max-height: none; max-width: ${round(mm * 32 / 21)}mm; }`);
+    rules.push(`.sheet .head:not(.no-crest):not(.letterhead):not(.minimal):not(.left):not(.banded) { grid-template-columns: ${round(mm + 0.5)}mm minmax(0, 1fr) ${round(mm + 0.5)}mm; }`);
+    rules.push(`.sheet .head.left:not(.no-crest), .sheet .head.banded:not(.no-crest) { grid-template-columns: ${round(mm + 0.5)}mm minmax(0, 1fr); }`);
+  }
+  if (sizes.barcode != null) rules.push(`.sheet .identity .barcode img { height: ${sizes.barcode}mm; }`);
+  if (sizes.qr != null) {
+    rules.push(`.sheet .identity .qr img { width: ${sizes.qr}mm; height: ${sizes.qr}mm; }`);
+    rules.push(`.sheet .identity.has-qr { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr) ${round(sizes.qr + 2)}mm; }`);
+  }
+  if (sizes.graphs != null) rules.push(`.sheet .results-area.with-graphs { grid-template-columns: minmax(0, 1fr) ${sizes.graphs}%; }`);
+  if (sizes.signature != null) {
+    const mm = sizes.signature;
+    rules.push(`.sheet .sig { width: ${round(Math.max(64, mm * 4 + 12))}mm; }`);
+    rules.push(`.sheet .sig-space { height: ${round(mm + 1)}mm; }`);
+    rules.push(`.sheet .sig-space img { max-height: ${mm}mm; max-width: ${round(mm * 4)}mm; }`);
+  }
+  return rules.join('\n');
 }
 
 function styles(template: ReportTemplate): string {
@@ -1483,6 +1660,10 @@ td.t-abnormal { color: #b45309; font-weight: 700; }
 
 /* The interpretation and the comment. */
 .remarks { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.remarks + .remarks { margin-top: 6px; }
+/* A part moved away from the one it normally follows keeps its distance from its new neighbour. */
+.page > :not(.doctitle) + .identity { margin-top: 8px; }
+.page > :not(.titlebar) + .results-area { margin-top: 8px; }
 .remark { border-left: 2.5px solid ${accent}; padding: 1px 0 1px 9px; }
 .remark h4 { margin: 0 0 1px; font-size: 8.5px; text-transform: uppercase; letter-spacing: 0.07em; color: ${accent}; }
 .remark p { margin: 0; font-size: 9.5px; color: #1f2937; white-space: pre-line; line-height: 1.42; }
@@ -1509,6 +1690,10 @@ td.t-abnormal { color: #b45309; font-weight: 700; }
 .provenance { margin-top: 2px; display: flex; justify-content: space-between; gap: 12px; color: #6b7280; }
 .delivery { margin-top: 2px; color: #6b7280; }
 .sheet.style-letterhead .foot { border-bottom: 3.5px solid ${accent}; padding-bottom: 4px; }
+
+/* As set under Design: the layout, then the text styles. */
+${layoutCss(template)}
+${textCss(template)}
 
 @media print {
   body { background: #fff; }

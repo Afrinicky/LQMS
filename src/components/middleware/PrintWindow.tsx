@@ -79,6 +79,8 @@ type Prepared = {
   examinations: Examination[];
   release: { signerName: string; designation: string | null; signedAt: string } | null;
   withdrawal: { signerName: string; signedAt: string; withdrawnAt: string; withdrawnBy: string | null; reason: string | null } | null;
+  /** What the report design prints. A detail it leaves off is still kept, but does not print. */
+  design?: { birthDate: boolean; ward: boolean; doctor: boolean; collected: boolean; graphs: boolean };
 };
 
 type Authoriser = { mayAuthorise: boolean; name: string | null; designation: string | null; hasSignature: boolean; remedy: string | null };
@@ -1127,6 +1129,7 @@ function Details({
    * from, or that it is required.
    */
   const chip = (field: Field, required: boolean): { tone: string; text: string } => {
+    if (leftOff(field)) return { tone: 'idle', text: 'Not printed' };
     const pair: Field[] = field === 'collectedDate' ? ['collectedDate', 'collectedTime'] : [field];
     if (pair.some(name => draft?.fields[name] !== undefined && (draft.fields[name] ?? '').trim() !== saved(prepared, name))) {
       return { tone: 'info', text: 'Edited' };
@@ -1143,6 +1146,22 @@ function Details({
     if (field === 'age' && valueOf('birthDate').trim()) return { tone: 'idle', text: 'From date of birth' };
     return required ? { tone: 'warn', text: 'Required' } : { tone: 'idle', text: 'Optional' };
   };
+
+  /** Whether the report design leaves this detail off the page. */
+  function leftOff(field: Field): boolean {
+    const design = prepared.design;
+    if (!design) return false;
+    if (field === 'birthDate') return !design.birthDate;
+    if (field === 'ward') return !design.ward;
+    if (field === 'doctor') return !design.doctor;
+    if (field === 'collectedDate' || field === 'collectedTime') return !design.collected;
+    return false;
+  }
+  const leftOffHint = (field: Field) => (leftOff(field)
+    ? <span className="rpw-field-hint">{field === 'birthDate'
+      ? 'The report design leaves this off. An age is still worked out from it.'
+      : 'The report design leaves this off.'}</span>
+    : null);
 
   /** What an empty box prints: the value on record, with anything entered by hand set aside. */
   const placeholder = (field: Field): string => {
@@ -1163,6 +1182,7 @@ function Details({
         <TextField id={id} value={valueOf(field)} onValue={value => onChange(field, value)}
           placeholder={placeholder(field)} disabled={!mayEdit} aria-required={required || undefined} />
         {extra?.hint && <span className="rpw-field-hint">{extra.hint}</span>}
+        {leftOffHint(field)}
       </div>
     );
   };
@@ -1213,6 +1233,7 @@ function Details({
                 <input id="rpw-birthDate" type="date" value={valueOf('birthDate')} max={new Date().toISOString().slice(0, 10)}
                   onChange={event => onChange('birthDate', event.target.value)} disabled={!mayEdit} />
                 {!valueOf('birthDate') && onRecord('birthDate') && <span className="rpw-field-hint">{onRecord('birthDate')}</span>}
+                {leftOffHint('birthDate')}
               </div>
             </div>
             {prepared.patient.notes.map(note => <p key={note} className="rpw-quiet">{note}</p>)}
@@ -1233,6 +1254,7 @@ function Details({
                 <input id="rpw-collectedTime" type="time" aria-label="Collection time" value={valueOf('collectedTime')}
                   onChange={event => onChange('collectedTime', event.target.value)} disabled={!mayEdit} />
                 {!valueOf('collectedDate') && onRecord('collectedDate') && <span className="rpw-field-hint">{onRecord('collectedDate')}</span>}
+                {leftOffHint('collectedDate')}
               </div>
             </div>
           </Section>
@@ -1250,7 +1272,7 @@ function Details({
                   <strong>{exam.name}</strong>
                   <span>{plural(exam.rows, 'parameter')}{exam.pages > 1 ? `, ${plural(exam.pages, 'page')}` : ''}</span>
                 </div>
-                <Graphs exam={exam} kept={prepared.graphsKept} />
+                <Graphs exam={exam} kept={prepared.graphsKept} printed={prepared.design?.graphs ?? true} />
                 {exam.interpretation && (
                   <div className="rpw-interp">
                     <span>Interpretation</span>
@@ -1286,7 +1308,8 @@ function Section({ title, aside, children }: { title: string; aside?: ReactNode;
 }
 
 /** Whether the examination's graphs print, and how many have arrived. */
-function Graphs({ exam, kept }: { exam: Examination; kept: boolean }) {
+function Graphs({ exam, kept, printed }: { exam: Examination; kept: boolean; printed: boolean }) {
+  if (!printed) return exam.graphs ? <p className="rpw-graphs">Graphs are switched off in the report design.</p> : null;
   if (!exam.graphs) return kept ? <p className="rpw-graphs">Graphs are switched off for this examination.</p> : null;
   if (!kept) return <p className="rpw-graphs">Graphs are switched off for this analyser.</p>;
   if (!exam.frames) return <p className="rpw-graphs">The analyser named no graph for this examination.</p>;
