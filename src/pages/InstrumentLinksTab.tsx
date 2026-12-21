@@ -133,7 +133,7 @@ const EMPTY = {
   fetchEnabled: false, fetchIntervalSeconds: '300',
   filePattern: '', archivePath: '', deleteAfterRead: false,
   autoStart: true, notes: '',
-  // Graphs: whether to keep the pictures this analyser names, and where it saves them.
+  // Whether to keep the graph pictures this analyser names, and where it saves them.
   graphsEnabled: false, graphFolder: '',
 };
 
