@@ -8,8 +8,9 @@
  *   read through the extension's session and drawn in the panel.
  *
  *   A window onto the transmissions is not a place to change them. The view
- *   is read-only by construction: the only control on it chooses which
- *   analyser to watch, and nothing on it writes to the host.
+ *   is read-only by construction: one control chooses which analyser to
+ *   watch, one button opens the print window, and nothing on it writes to
+ *   the host.
  *
  * A third rule is guarded with them. The panel is an operational surface, not
  * a settings screen: appearance is set under Analyser Transmission &
@@ -72,9 +73,15 @@ for (const name of ['liveLinks', 'liveEvents']) {
   const verbs = body.match(/method:\s*'(\w+)'/g) || [];
   check(`${name} issues no POST, PUT, PATCH or DELETE`, verbs.length === 0, verbs.join(', '));
 }
+// Opening the print window asks the host for a one-time sign-in code and
+// nothing else; the window itself is where a report is completed.
+const printHandler = liftHandler('openPrintWindow');
+const printCalls = [...printHandler.matchAll(/call\('([^']+)'(?:,\s*\{\s*method:\s*'(\w+)')?/g)].map(m => `${m[2] ?? 'GET'} ${m[1]}`);
+check('opening the print window asks only for a sign-in code',
+  printCalls.length === 1 && printCalls[0] === 'POST /auth/handoff', printCalls.join(', '));
 const liveSection = bubble.slice(bubble.indexOf('async function toggleLive('), bubble.indexOf('function liveTone('));
 check('the panel asks for nothing else while the view is open',
-  !/ask\('(?!liveEvents|liveLinks)/.test(liveSection),
+  !/ask\('(?!liveEvents|liveLinks|openPrintWindow)/.test(liveSection),
   (liveSection.match(/ask\('\w+/g) || []).join(', '));
 check('and closing it stops the polling', /clearInterval\(liveTimer\)/.test(liveSection));
 
@@ -123,6 +130,12 @@ try {
     ];
     let liveLinkId = '7';
     let liveCursor = 0;
+    let liveLink = null;
+    let liveError = null;
+    let livePrinting = false;
+    const state = { verdict: { mayPrint: true } };
+    const PRINT = '<svg></svg>';
+    async function printFromLive() {}
     const pollLive = async () => {};
     function escapeHtml(value) {
       return String(value ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -139,6 +152,7 @@ try {
     const wrap = elements.liveWrap;
     return {
       buttons: wrap.querySelectorAll('button').length,
+      printButtons: wrap.querySelectorAll('button.lvprint').length,
       inputs: wrap.querySelectorAll('input, textarea').length,
       links: wrap.querySelectorAll('a[href]').length,
       selects: [...wrap.querySelectorAll('select')].map(s => s.getAttribute('aria-label')),
@@ -150,7 +164,7 @@ try {
   `;
   const out = await page.evaluate(new Function(harness));
 
-  check('no button is offered', out.buttons === 0, String(out.buttons));
+  check('the one button opens the print window', out.buttons === 1 && out.printButtons === 1, String(out.buttons));
   check('no field is offered', out.inputs === 0, String(out.inputs));
   check('no link leads off the panel', out.links === 0, String(out.links));
   check('the one control chooses which analyser to watch',
@@ -175,6 +189,10 @@ try {
      for (let i = 0; i < 400; i++) renderLive([{ id: 100 + i, level: 'in', text: 'Result ' + i, at: '2026-11-27T09:20:00Z' }], null, null, true);`);
   const bounded = await page.evaluate(new Function(flood));
   check('a long feed stays bounded', bounded.rows <= 120, String(bounded.rows));
+
+  // Where the host has said this person may not print reports, there is no button.
+  const noPrint = await page.evaluate(new Function(harness.replace('{ verdict: { mayPrint: true } }', '{ verdict: { mayPrint: false } }')));
+  check('and no button where the person may not print', noPrint.buttons === 0, String(noPrint.buttons));
 } finally {
   await browser.close();
 }
