@@ -2729,6 +2729,12 @@ button.tiny { padding: 2px 8px; font-size: 11px; }
 .lvl-picker.lvl-contribute button.active { background: var(--c2); }
 .lvl-picker.lvl-manage  button.active { background: var(--c4); }
 .lvl-picker.lvl-full    button.active { background: var(--c7); }
+/* TransLis access control: the choice to follow the profile, the finder above
+   its list of people, and what is in effect beneath a picker. */
+.lvl-picker.tl-picker.lvl-inherit button.active { background: var(--panel-2); color: var(--text); }
+.tl-find { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.tl-find input { width: 100%; padding: 6px 10px; font-size: 12.5px; }
+.tl-in-effect { font-size: 11px; color: var(--faint); min-height: 14px; }
 
 /* Positions, merged into the access-profile screen. They no longer carry
    permissions of their own — each one names the profile its holders work

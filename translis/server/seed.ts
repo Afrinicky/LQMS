@@ -104,11 +104,16 @@ export function seedTransLis(db: Database.Database): void {
     const permId = (key: string, action: string) =>
       (db.prepare('SELECT id FROM permissions WHERE module_key = ? AND action = ?').get(key, action) as { id: number } | undefined)?.id;
 
+    // A product default is written at every start, so a right added in a later
+    // release reaches every installation. A right an administrator has set
+    // under Access Control is recorded as 'Access profile', and is left as set.
     const grant = (role: number, key: string, action: string, allowed: 0 | 1) => {
       const id = permId(key, action);
       if (!id) return;
-      db.prepare('INSERT OR REPLACE INTO role_permissions (role_id, permission_id, allowed, source) VALUES (?, ?, ?, ?)')
-        .run(role, id, allowed, 'Product default');
+      db.prepare(`INSERT INTO role_permissions (role_id, permission_id, allowed, source) VALUES (?, ?, ?, 'Product default')
+          ON CONFLICT(role_id, permission_id) DO UPDATE SET allowed = excluded.allowed, source = excluded.source
+          WHERE role_permissions.source = 'Product default'`)
+        .run(role, id, allowed);
     };
 
     const admin = roleId(ADMIN_PROFILE);

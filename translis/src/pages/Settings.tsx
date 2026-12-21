@@ -7,15 +7,16 @@ import { PageHeader } from '../../../src/components/ui';
 import { Notice } from '../../../src/components/ui/Feedback';
 import { useInstallation, type ModeOption } from '../useInstallation';
 import SechlimsAccounts from './SechlimsAccounts';
+import AccessControl from './AccessControl';
 
 /**
  * Settings.
  *
- * Three things an administrator decides, and nothing else. SECHLIMS puts its
+ * Four things an administrator decides, and nothing else. SECHLIMS puts its
  * laboratory identity, its people, its sections, its dropdown lists, its
  * backups and its modules here; none of that is this product's business.
  */
-const TABS = ['Accounts', 'Transmission Mode', 'Data Retention'] as const;
+const TABS = ['Accounts', 'Access Control', 'Transmission Mode', 'Data Retention'] as const;
 type Tab = typeof TABS[number];
 
 type Account = {
@@ -42,6 +43,7 @@ export default function SettingsPage() {
         ))}
       </div>
       {tab === 'Accounts' && <Accounts />}
+      {tab === 'Access Control' && <AccessControl />}
       {tab === 'Transmission Mode' && <Mode />}
       {tab === 'Data Retention' && <Retention />}
     </div>

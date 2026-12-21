@@ -32,6 +32,7 @@ import { listenHost, listenPort, reachabilityNote, reachableAddresses } from './
 import {
   cancelReading, clearLeftoverReadings, copyAccounts, localSechlims, readBackup, readLocal, receiveBackup, shownReading,
 } from './sechlimsAccounts.js';
+import { AccessRefusal, accessCatalogue, setPersonAccess, setProfileAccess } from './access.js';
 
 /** Only an administrator configures this installation. */
 const admin = requirePermission('settings', 'edit');
@@ -463,6 +464,31 @@ export function translisRoutes() {
   router.delete('/sechlims/read/:token', admin, (req, res) => {
     cancelReading(req.params.token, req.user!.id);
     res.json({ ok: true });
+  });
+
+  /* ---------------------------------------------------------- access control */
+
+  /** What each profile and each person may do; access.ts says how it is decided. */
+  router.get('/access', admin, (_req, res) => {
+    res.json(accessCatalogue());
+  });
+
+  router.put('/access/profiles/:name', admin, (req, res) => {
+    try {
+      setProfileAccess(req, String(req.params.name), req.body ?? {});
+      res.json(accessCatalogue());
+    } catch (e) {
+      res.status(e instanceof AccessRefusal ? 400 : 500).json({ error: e instanceof Error ? e.message : 'That change was not made.' });
+    }
+  });
+
+  router.put('/access/accounts/:id', admin, (req, res) => {
+    try {
+      setPersonAccess(req, Number(req.params.id), req.body ?? {});
+      res.json(accessCatalogue());
+    } catch (e) {
+      res.status(e instanceof AccessRefusal ? 400 : 500).json({ error: e instanceof Error ? e.message : 'That change was not made.' });
+    }
   });
 
   /* ------------------------------------------------------- my own signature */
