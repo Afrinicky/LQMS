@@ -115,7 +115,8 @@
     "check:filler-display": "npx tsx scripts/filler-display-check.mjs",
     "check:extreme-values": "npx tsx scripts/extreme-values-check.mjs",
     "check:repeat-transmission": "npx tsx scripts/repeat-transmission-check.mjs",
-    "check:filler-bubble": "xvfb-run -a npx tsx scripts/filler-bubble-check.mjs"
+    "check:filler-bubble": "xvfb-run -a npx tsx scripts/filler-bubble-check.mjs",
+    "check:analyser-graphs": "npx tsx scripts/analyser-graphs-check.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.4",
@@ -132,6 +133,7 @@
     "archiver": "latest",
     "bcryptjs": "latest",
     "better-sqlite3": "11.7.0",
+    "bwip-js": "^4.11.4",
     "cors": "latest",
     "express": "latest",
     "jsonwebtoken": "^9.0.3",

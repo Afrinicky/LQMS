@@ -20,11 +20,12 @@
 export const PAPER_SIZES = ['A4', 'Letter', 'A5'] as const;
 export type PaperSize = (typeof PAPER_SIZES)[number];
 
-export const HEADER_STYLES = ['centred', 'left', 'banded', 'minimal'] as const;
+export const HEADER_STYLES = ['letterhead', 'centred', 'left', 'banded', 'minimal'] as const;
 export type HeaderStyle = (typeof HEADER_STYLES)[number];
 
 export const HEADER_STYLE_LABELS: Record<HeaderStyle, string> = {
-  centred: 'Centred — crest left, titles centred',
+  letterhead: 'Letterhead — crest and name on the left, contacts on the right, a coloured band beneath',
+  centred: 'Centred — crest left, titles centred, as the analyser printout',
   left: 'Left aligned — crest and titles on the left',
   banded: 'Banded — titles reversed out of a coloured band',
   minimal: 'Minimal — one rule, no crest',
@@ -90,21 +91,324 @@ export interface ReportTemplate {
   showLogo: boolean;
   showFlagLegend: boolean;
   showInstrumentMessages: boolean;
-  /**
-   * Print the analyser's scattergrams and histograms.
-   *
-   * Only ever draws a channel that actually carried a picture, so switching it
-   * on costs nothing on an analyser that is not configured to transmit them.
+  /*
+   * The analyser's graphs. Switched off here, no report carries them. Switched
+   * on, they print on the reports of an examination whose graphs are switched
+   * on under Tests, from an analyser whose link keeps them.
    */
-  showScattergrams: boolean;
+  showGraphs: boolean;
+  /** The line naming the document, e.g. HAEMATOLOGY REPORT. */
+  showReportTitle: boolean;
+  /** The lines of the patient and request block that a laboratory may leave off. */
+  showBirthDate: boolean;
+  showWard: boolean;
+  showRequestedBy: boolean;
+  showCollected: boolean;
+  showAnalysed: boolean;
+  /** Beneath the examination's name: the specimen, the method and the analyser. */
+  showSpecimen: boolean;
+  showTestMethod: boolean;
+  showAnalyserName: boolean;
   showSignature: boolean;
   signatureLine: string;
   showDeliveryState: boolean;
   /** Print the sex or age band a range was set for, beside the range. */
   showRangePopulation: boolean;
+  /** The sample number as a barcode. */
+  showBarcode: boolean;
+  /** A QR code that opens this report on a signed-in device in the laboratory. */
+  showQr: boolean;
+  /** The crest, faint, behind the results. */
+  showCrestWatermark: boolean;
+  /** The method beneath each parameter's name, as set under Tests. */
+  showMethods: boolean;
+  /** The examination's interpretation, as set under Tests. */
+  showInterpretation: boolean;
+  /** The comment written on this report. */
+  showComment: boolean;
+  showEndOfReport: boolean;
+  /** The lines saying when and by whom it was printed, and where the result came from. */
+  showProvenance: boolean;
   watermark: string;
   disclaimer: string;
+  /** The typeface, size, colour and emphasis of each part. */
+  textStyles: ReportTextStyles;
+  /** The order of the parts, their alignment and the size of the pictures. */
+  layout: ReportLayout;
   isDefault?: boolean;
+}
+
+export type ReportSwitch = Exclude<{
+  [K in keyof ReportTemplate]-?: ReportTemplate[K] extends boolean ? K : never;
+}[keyof ReportTemplate], 'isDefault'>;
+
+/** The groups the switches are offered in under Design, in the order the report prints them. */
+export const SWITCH_GROUPS = ['heading', 'patient', 'examination', 'results', 'release', 'footer'] as const;
+export type SwitchGroup = (typeof SWITCH_GROUPS)[number];
+
+export const SWITCH_GROUP_LABELS: Record<SwitchGroup, string> = {
+  heading: 'Heading',
+  patient: 'Patient and request',
+  examination: 'Examination',
+  results: 'Results',
+  release: 'Remarks and authorisation',
+  footer: 'Footer and background',
+};
+
+/** The switches under Design, in the order they are offered, with their labels. */
+export const REPORT_SWITCHES: Array<{ key: ReportSwitch; label: string; group: SwitchGroup }> = [
+  { key: 'showLogo', label: 'Crest in the heading', group: 'heading' },
+  { key: 'showReportTitle', label: 'Report title', group: 'heading' },
+  { key: 'showBirthDate', label: 'Date of birth', group: 'patient' },
+  { key: 'showBarcode', label: 'Sample number as a barcode', group: 'patient' },
+  { key: 'showWard', label: 'Ward', group: 'patient' },
+  { key: 'showRequestedBy', label: 'Requesting doctor', group: 'patient' },
+  { key: 'showCollected', label: 'Collection time', group: 'patient' },
+  { key: 'showAnalysed', label: 'Time of analysis', group: 'patient' },
+  { key: 'showQr', label: 'QR code that opens the report', group: 'patient' },
+  { key: 'showSpecimen', label: 'Specimen', group: 'examination' },
+  { key: 'showTestMethod', label: 'Method of the examination', group: 'examination' },
+  { key: 'showAnalyserName', label: 'Analyser', group: 'examination' },
+  { key: 'showMethods', label: 'Method beneath each parameter', group: 'results' },
+  { key: 'showFlagLegend', label: 'Flag legend', group: 'results' },
+  { key: 'showRangePopulation', label: 'Say who a range was set for', group: 'results' },
+  { key: 'showGraphs', label: 'Analyser graphs', group: 'results' },
+  { key: 'showInstrumentMessages', label: 'Analyser messages', group: 'results' },
+  { key: 'showInterpretation', label: 'Interpretation', group: 'release' },
+  { key: 'showComment', label: 'Comment', group: 'release' },
+  { key: 'showEndOfReport', label: 'End of report', group: 'release' },
+  { key: 'showSignature', label: 'Authorisation and signature', group: 'release' },
+  { key: 'showProvenance', label: 'When printed, and where the result came from', group: 'footer' },
+  { key: 'showDeliveryState', label: 'Delivery state', group: 'footer' },
+  { key: 'showCrestWatermark', label: 'Crest behind the results', group: 'footer' },
+];
+
+/* ============================================================================
+   Text styles
+   ----------------------------------------------------------------------------
+   Nine parts of the report, each with its own typeface, size, colour and
+   emphasis. A value left blank keeps the design's own, so a report nobody has
+   styled prints exactly as designed, and a part can always be put back.
+   ========================================================================= */
+export const TEXT_PARTS = [
+  'labName', 'address', 'reportTitle', 'examHeading', 'patient', 'results', 'remarks', 'signature', 'footer',
+] as const;
+export type TextPart = (typeof TEXT_PARTS)[number];
+
+export const TEXT_PART_LABELS: Record<TextPart, string> = {
+  labName: 'Laboratory name',
+  address: 'Address lines',
+  reportTitle: 'Report title',
+  examHeading: 'Examination headings',
+  patient: 'Patient details',
+  results: 'Results table',
+  remarks: 'Remarks',
+  signature: 'Signature block',
+  footer: 'Footer',
+};
+
+export interface TextStyle {
+  /** A key of TEXT_FONTS. Blank follows the report's typeface. */
+  font: string;
+  /** In points. Null keeps the design's size. */
+  size: number | null;
+  /** #rrggbb. Blank keeps the design's colour. */
+  colour: string;
+  /** Null keeps the design's weight. */
+  bold: boolean | null;
+  italic: boolean;
+  underline: boolean;
+}
+
+export type ReportTextStyles = Record<TextPart, TextStyle>;
+
+/** The typefaces a part may be set in: those every laboratory computer has, each with its fallbacks. */
+export const TEXT_FONTS = [
+  { key: 'arial', label: 'Arial', stack: 'Arial, Helvetica, sans-serif' },
+  { key: 'calibri', label: 'Calibri', stack: 'Calibri, Carlito, "Segoe UI", Arial, sans-serif' },
+  { key: 'cambria', label: 'Cambria', stack: 'Cambria, Caladea, Georgia, serif' },
+  { key: 'georgia', label: 'Georgia', stack: 'Georgia, "Times New Roman", serif' },
+  { key: 'segoe', label: 'Segoe UI', stack: '"Segoe UI", Arial, sans-serif' },
+  { key: 'tahoma', label: 'Tahoma', stack: 'Tahoma, Verdana, Arial, sans-serif' },
+  { key: 'times', label: 'Times New Roman', stack: '"Times New Roman", Times, serif' },
+  { key: 'verdana', label: 'Verdana', stack: 'Verdana, Tahoma, Arial, sans-serif' },
+  { key: 'courier', label: 'Courier New', stack: '"Courier New", Courier, monospace' },
+] as const;
+
+/** The sizes a part may be set at, in points. */
+export const TEXT_SIZE_LIMITS = { min: 5, max: 32 } as const;
+
+export const PLAIN_TEXT_STYLE: TextStyle = { font: '', size: null, colour: '', bold: null, italic: false, underline: false };
+
+export const DEFAULT_TEXT_STYLES: ReportTextStyles = Object.fromEntries(
+  TEXT_PARTS.map(part => [part, { ...PLAIN_TEXT_STYLE }]),
+) as ReportTextStyles;
+
+/**
+ * What a part prints as before it is styled: its size in points, whether it is
+ * bold, and its colour. The heading's sizes and colours follow its style.
+ */
+export function textDefaults(
+  part: TextPart,
+  template: Pick<ReportTemplate, 'headerStyle' | 'accentColour' | 'textColour'>,
+): { size: number; bold: boolean; colour: string } {
+  const letterhead = template.headerStyle === 'letterhead';
+  switch (part) {
+    case 'labName': return {
+      size: letterhead ? 14.25 : 11.25, bold: true,
+      colour: letterhead ? template.accentColour : template.headerStyle === 'banded' ? '#ffffff' : template.textColour,
+    };
+    case 'address': return { size: 7.125, bold: false, colour: template.headerStyle === 'banded' ? '#ffffff' : '#4b5563' };
+    case 'reportTitle': return { size: 7.125, bold: true, colour: '#4b5563' };
+    case 'examHeading': return { size: 10.875, bold: true, colour: template.accentColour };
+    case 'patient': return { size: 7.5, bold: true, colour: '#111827' };
+    case 'results': return { size: 7.875, bold: false, colour: template.textColour };
+    case 'remarks': return { size: 7.125, bold: false, colour: '#1f2937' };
+    case 'signature': return { size: 7.875, bold: true, colour: '#111827' };
+    case 'footer': return { size: 6.375, bold: false, colour: '#4b5563' };
+  }
+}
+
+const HEX = /^#[0-9a-fA-F]{6}$/;
+
+/** A part's style as stored, read leniently: anything unrecognised is the design's own. */
+function textStyleOf(value: unknown): TextStyle {
+  const given = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  const size = Number(given.size);
+  return {
+    font: TEXT_FONTS.some(font => font.key === given.font) ? String(given.font) : '',
+    size: given.size != null && given.size !== '' && Number.isFinite(size)
+      ? Math.round(Math.min(TEXT_SIZE_LIMITS.max, Math.max(TEXT_SIZE_LIMITS.min, size)) * 100) / 100
+      : null,
+    colour: HEX.test(String(given.colour ?? '')) ? String(given.colour).toLowerCase() : '',
+    bold: typeof given.bold === 'boolean' ? given.bold : null,
+    italic: given.italic === true,
+    underline: given.underline === true,
+  };
+}
+
+/** Every part's style, from what was stored or sent: an object, or its JSON. */
+export function normaliseTextStyles(value: unknown): ReportTextStyles {
+  let given: unknown = value;
+  if (typeof given === 'string') { try { given = JSON.parse(given); } catch { given = null; } }
+  const parts = (given && typeof given === 'object' ? given : {}) as Record<string, unknown>;
+  return Object.fromEntries(TEXT_PARTS.map(part => [part, textStyleOf(parts[part])])) as ReportTextStyles;
+}
+
+/** Whether a part prints exactly as designed. */
+export function isPlainTextStyle(style: TextStyle): boolean {
+  return !style.font && style.size == null && !style.colour && style.bold == null && !style.italic && !style.underline;
+}
+
+/* ============================================================================
+   Layout
+   ----------------------------------------------------------------------------
+   The parts of a page between the letterhead and the footer, in the order
+   they print. Free space is a part of its own: what is listed after it sits
+   at the foot of the page, above the footer, and what is listed before it
+   follows on from the heading.
+   ========================================================================= */
+export const LAYOUT_PARTS = [
+  'title', 'identity', 'examination', 'results', 'messages', 'interpretation', 'comment', 'disclaimer',
+  'space', 'end', 'signature',
+] as const;
+export type LayoutPart = (typeof LAYOUT_PARTS)[number];
+
+export const LAYOUT_PART_LABELS: Record<LayoutPart, string> = {
+  title: 'Report title',
+  identity: 'Patient and request',
+  examination: 'Examination heading',
+  results: 'Results, with the flag legend and graphs',
+  messages: 'Analyser messages',
+  interpretation: 'Interpretation',
+  comment: 'Comment',
+  disclaimer: 'Disclaimer',
+  space: 'Free space',
+  end: 'End of report',
+  signature: 'Signature',
+};
+
+/** The parts whose content can be set to the left, the centre or the right. */
+export const ALIGNABLE_PARTS = ['title', 'examination', 'disclaimer', 'end', 'signature'] as const;
+export type AlignablePart = (typeof ALIGNABLE_PARTS)[number];
+
+export const ALIGNMENTS = ['left', 'center', 'right'] as const;
+export type Alignment = (typeof ALIGNMENTS)[number];
+
+export const ALIGNMENT_LABELS: Record<Alignment, string> = { left: 'Left', center: 'Centre', right: 'Right' };
+
+export const DEFAULT_ALIGNMENT: Record<AlignablePart, Alignment> = {
+  title: 'center', examination: 'center', disclaimer: 'left', end: 'center', signature: 'right',
+};
+
+/** The pictures whose size can be set, in millimetres, or for the graphs a share of the width. */
+export const LAYOUT_SIZES = [
+  { key: 'crest', label: 'Crest', unit: 'mm', min: 10, max: 40, step: 1 },
+  { key: 'barcode', label: 'Barcode', unit: 'mm', min: 5, max: 16, step: 0.5 },
+  { key: 'qr', label: 'QR code', unit: 'mm', min: 12, max: 30, step: 1 },
+  { key: 'graphs', label: 'Graphs', unit: '%', min: 30, max: 60, step: 1 },
+  { key: 'signature', label: 'Signature', unit: 'mm', min: 8, max: 26, step: 1 },
+] as const;
+export type LayoutSize = (typeof LAYOUT_SIZES)[number]['key'];
+
+export interface ReportLayout {
+  order: LayoutPart[];
+  align: Record<AlignablePart, Alignment>;
+  /** Null keeps the design's size. */
+  sizes: Record<LayoutSize, number | null>;
+}
+
+export const DEFAULT_LAYOUT: ReportLayout = {
+  order: [...LAYOUT_PARTS],
+  align: { ...DEFAULT_ALIGNMENT },
+  sizes: { crest: null, barcode: null, qr: null, graphs: null, signature: null },
+};
+
+/** A picture's size before it is set. The crest follows the heading's style. */
+export function sizeDefault(key: LayoutSize, headerStyle: HeaderStyle): number {
+  switch (key) {
+    case 'crest': return headerStyle === 'letterhead' ? 21 : 17;
+    case 'barcode': return 8.5;
+    case 'qr': return 17;
+    case 'graphs': return 43;
+    case 'signature': return 13;
+  }
+}
+
+/**
+ * The layout from what was stored or sent, an object or its JSON. Every part
+ * appears exactly once: one unknown is dropped, one missing is put back where
+ * the standard order has it.
+ */
+export function normaliseLayout(value: unknown): ReportLayout {
+  let given: unknown = value;
+  if (typeof given === 'string') { try { given = JSON.parse(given); } catch { given = null; } }
+  const layout = (given && typeof given === 'object' ? given : {}) as Record<string, unknown>;
+
+  const order: LayoutPart[] = [];
+  for (const part of Array.isArray(layout.order) ? layout.order : []) {
+    if ((LAYOUT_PARTS as readonly string[]).includes(part) && !order.includes(part)) order.push(part);
+  }
+  LAYOUT_PARTS.forEach((part, index) => {
+    if (order.includes(part)) return;
+    const before = LAYOUT_PARTS.slice(0, index).reverse().find(earlier => order.includes(earlier));
+    order.splice(before ? order.indexOf(before) + 1 : 0, 0, part);
+  });
+
+  const alignGiven = (layout.align && typeof layout.align === 'object' ? layout.align : {}) as Record<string, unknown>;
+  const align = Object.fromEntries(ALIGNABLE_PARTS.map(part => [part,
+    (ALIGNMENTS as readonly string[]).includes(String(alignGiven[part])) ? alignGiven[part] : DEFAULT_ALIGNMENT[part],
+  ])) as Record<AlignablePart, Alignment>;
+
+  const sizesGiven = (layout.sizes && typeof layout.sizes === 'object' ? layout.sizes : {}) as Record<string, unknown>;
+  const sizes = Object.fromEntries(LAYOUT_SIZES.map(size => {
+    const raw = sizesGiven[size.key];
+    const number = Number(raw);
+    return [size.key, raw != null && raw !== '' && Number.isFinite(number)
+      ? Math.min(size.max, Math.max(size.min, Math.round(number * 2) / 2)) : null];
+  })) as Record<LayoutSize, number | null>;
+
+  return { order, align, sizes };
 }
 
 /**
@@ -122,12 +426,12 @@ export const DEFAULT_TEMPLATE: ReportTemplate = {
   addressLine: '',
   contactLine: '',
   reportTitle: '',
-  footerText: 'Results relate only to the sample received. Reviewed and authorised before release.',
+  footerText: 'Results relate only to the sample received.',
   logoDataUri: null,
   accentColour: '#1B3A6B',
   textColour: '#111827',
-  headerStyle: 'centred',
-  font: 'serif',
+  headerStyle: 'letterhead',
+  font: 'sans',
   paper: 'A4',
   density: 'comfortable',
   marginMm: 13,
@@ -135,13 +439,32 @@ export const DEFAULT_TEMPLATE: ReportTemplate = {
   showLogo: true,
   showFlagLegend: true,
   showInstrumentMessages: true,
-  showScattergrams: false,
+  showGraphs: true,
+  showReportTitle: true,
+  showBirthDate: true,
+  showWard: true,
+  showRequestedBy: true,
+  showCollected: true,
+  showAnalysed: true,
+  showSpecimen: true,
+  showTestMethod: true,
+  showAnalyserName: true,
   showSignature: true,
   signatureLine: 'Authorised by',
   showDeliveryState: false,
   showRangePopulation: false,
+  showBarcode: true,
+  showQr: true,
+  showCrestWatermark: true,
+  showMethods: true,
+  showInterpretation: true,
+  showComment: true,
+  showEndOfReport: true,
+  showProvenance: true,
   watermark: '',
   disclaimer: '',
+  textStyles: DEFAULT_TEXT_STYLES,
+  layout: DEFAULT_LAYOUT,
   isDefault: true,
 };
 

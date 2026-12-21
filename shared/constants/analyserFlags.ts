@@ -181,3 +181,60 @@ export function messageWasRaised(value: unknown): boolean {
   // A worded message — "Anemia" with no number — is raised by being sent.
   return !/^(no|none|negative|n)$/i.test(text);
 }
+
+/* ============================================================================
+   What the laboratory says a code is
+   ----------------------------------------------------------------------------
+   The rule above decides by the code, and is right for the analysers it was
+   written from. An analyser that names its messages some other way, or sends
+   a measurement whose name happens to end in a question mark, is put right
+   per analyser and per code under Parameter mappings, Analyser to SECHLIMS.
+
+   Only the report reads this, and the keeping of graph pictures, which exist
+   for the report. What is delivered to the LIS and what the Result Filler
+   types into a form are decided as before.
+   ========================================================================= */
+
+/** Code -> what the laboratory set it to be. A code absent is decided by the code. */
+export type ReadingKindOverrides = Record<string, ReadingKind>;
+
+export const READING_KINDS: ReadingKind[] = ['measurement', 'message', 'graphic'];
+
+/** As a person reads each kind on the mapping screen. */
+export const READING_KIND_LABELS: Record<ReadingKind, string> = {
+  measurement: 'Result',
+  message: 'IP message',
+  graphic: 'Graph',
+};
+
+/** The overrides as stored, kept to codes with a kind this system knows. */
+export function readingKindOverrides(value: unknown): ReadingKindOverrides {
+  let source: unknown = value;
+  if (typeof value === 'string') {
+    try { source = JSON.parse(value); } catch { source = null; }
+  }
+  const out: ReadingKindOverrides = {};
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return out;
+  for (const [key, kind] of Object.entries(source as Record<string, unknown>)) {
+    const code = String(key ?? '').trim().slice(0, 80);
+    if (code && READING_KINDS.includes(kind as ReadingKind)) out[code] = kind as ReadingKind;
+  }
+  return out;
+}
+
+/** What the laboratory set this code to be, or null where it set nothing. */
+export function readingKindSet(overrides: ReadingKindOverrides, code: unknown): ReadingKind | null {
+  const raw = String(code ?? '').trim();
+  if (!raw) return null;
+  if (overrides[raw]) return overrides[raw];
+  const upper = raw.toUpperCase();
+  for (const [key, kind] of Object.entries(overrides)) {
+    if (key.toUpperCase() === upper) return kind;
+  }
+  return null;
+}
+
+/** What kind of thing this code is on this analyser's reports. */
+export function readingKindFor(overrides: ReadingKindOverrides, code: unknown, analyte?: unknown): ReadingKind {
+  return readingKindSet(overrides, code) ?? readingKind(code, analyte);
+}

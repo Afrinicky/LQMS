@@ -776,6 +776,81 @@ check('a refusal says what the form asked for, so it can be acted on',
   && ambiguous.json.unfilled.length > 0,
   JSON.stringify(ambiguous.json).slice(0, 200));
 
+/* ------------------------------------------------- printing from the panel */
+/**
+ * The panel prints a result as the laboratory report. A report is not
+ * printed without the patient's name, identifier, age and sex, so the panel
+ * is told which of them nobody holds; what a person types there is kept with
+ * the transmission and used for every later fill and print.
+ */
+section('Printing from the panel, and the details a report needs');
+
+const PRINT_SAMPLE = `PD${stamp}`;
+writeFileSync(join(WATCH, `${PRINT_SAMPLE}.txt`), [
+  'H|\\^&|||BT1500^1|||||||P|1',
+  // A name and an identifier, and no date of birth or sex.
+  `P|1||PD${stamp}P||CHECK^PRINTING||||`,
+  `O|1|${PRINT_SAMPLE}||^^^UREA|R||||||||||||||||||F`,
+  'R|1|^^^^UREA^1|7.2|mmol/L||N||F',
+  'R|2|^^^^CREA^2|145|umol/L||N||F',
+  'L|1|N',
+].join('\r'));
+await new Promise(resolve => setTimeout(resolve, 2_600));
+await j(`/instrument-links/${linkId}/fetch`, { method: 'POST', token: ADMIN, body: {} });
+
+const printIdentifiers = [{ kind: 'sample', label: 'Sample Barcode', value: PRINT_SAMPLE, source: 'header', confidence: 100 }];
+const unheld = await j('/result-filler/verify', {
+  method: 'POST', token: ADMIN, device: DEVICE2,
+  body: { adapterCode: scanAdapter, detectedIdentifiers: printIdentifiers },
+});
+const printMessage = unheld.json?.transmissions?.[0]?.id;
+check('the panel is told it may print', unheld.json?.mayPrint === true, JSON.stringify(unheld.json?.mayPrint));
+check('and which details the report is waiting for',
+  JSON.stringify(unheld.json?.printNeeds) === JSON.stringify(['age', 'sex']), JSON.stringify(unheld.json?.printNeeds));
+
+const keepWithout = await j('/result-filler/patient', {
+  method: 'POST', token: ADMIN, device: DEVICE2,
+  body: { adapterCode: scanAdapter, detectedIdentifiers: printIdentifiers, details: { sex: 'F' } },
+});
+check('a detail is kept only against a transmission that was named', keepWithout.status === 409, `${keepWithout.status}`);
+
+const badSex = await j('/result-filler/patient', {
+  method: 'POST', token: ADMIN, device: DEVICE2,
+  body: { adapterCode: scanAdapter, detectedIdentifiers: printIdentifiers, messageId: printMessage, details: { sex: 'X' } },
+});
+check('a sex that is neither male nor female is refused with the reason',
+  badSex.status === 400 && /Male or Female/.test(badSex.json?.error ?? ''), JSON.stringify(badSex.json));
+
+const kept = await j('/result-filler/patient', {
+  method: 'POST', token: ADMIN, device: DEVICE2,
+  body: { adapterCode: scanAdapter, detectedIdentifiers: printIdentifiers, messageId: printMessage, details: { age: '52', sex: 'F' } },
+});
+check('an age and sex typed into the panel are kept with the result',
+  kept.status === 200 && kept.json?.kept?.age === '52 years' && kept.json?.kept?.sex === 'F', JSON.stringify(kept.json));
+
+const held = await j('/result-filler/verify', {
+  method: 'POST', token: ADMIN, device: DEVICE2,
+  body: { adapterCode: scanAdapter, detectedIdentifiers: printIdentifiers, messageId: printMessage },
+});
+check('the report then waits for nothing', JSON.stringify(held.json?.printNeeds) === '[]', JSON.stringify(held.json?.printNeeds));
+check('the kept details are marked as entered by hand',
+  held.json?.patient?.sources?.sex === 'manual' && held.json?.patient?.sources?.age === 'manual',
+  JSON.stringify(held.json?.patient?.sources));
+check('and the calculation that waited on them runs',
+  (held.json?.calculated ?? []).some(c => /egfr/i.test(c.analyte)), JSON.stringify(held.json?.calculated));
+
+const fromPanel = await fetch(`${BASE}/transmission-reports/${printMessage}/print`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ADMIN}` },
+  body: JSON.stringify({ lis: { patientName: 'Printing Check' }, specimen: { sampleName: 'Serum' } }),
+});
+const fromPanelHtml = await fromPanel.text();
+check('the panel’s print returns the report as a page', fromPanel.status === 200 && fromPanelHtml.includes(PRINT_SAMPLE),
+  `${fromPanel.status}`);
+check('and says how many pages it runs to', Number(fromPanel.headers.get('x-report-pages')) >= 1,
+  String(fromPanel.headers.get('x-report-pages')));
+check('the details entered by hand are marked on it', fromPanelHtml.includes('class="byhand"'));
+
 /* ------------------------------------------------------------- withdrawal */
 section('Revoking a browser');
 /*

@@ -11,6 +11,8 @@ import LoginPage from './pages/Login';
 import Workspace from './pages/Workspace';
 import AnalyserSync from './pages/AnalyserSync';
 import SettingsPage from './pages/Settings';
+import TitleBar from './TitleBar';
+import PrintWindow from '../../src/components/middleware/PrintWindow';
 
 /**
  * TransLis, start to finish.
@@ -68,7 +70,18 @@ function Startup() {
     );
   }
 
-  return <Signed />;
+  // The print window is a window of its own, with its own title bar, and
+  // signs in for itself where it was opened with a sign-in of its own.
+  const printWindow = (
+    <PrintWindow frame={<TitleBar name="Laboratory reports" menu={false} />} signatureEndpoint="/translis/me/signature" />
+  );
+  return (
+    <Routes>
+      <Route path="/print-window" element={printWindow} />
+      <Route path="/r/:token" element={printWindow} />
+      <Route path="*" element={<Signed />} />
+    </Routes>
+  );
 }
 
 function Signed() {

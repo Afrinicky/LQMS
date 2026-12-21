@@ -9,6 +9,10 @@
  *
  * It reads the host over loopback only. The endpoints it uses refuse any
  * request that did not come from this computer.
+ *
+ * Print opens the print window on the results from the analyser chosen here,
+ * to find one, complete its details, authorise it and print it. That window
+ * asks for a sign-in where TransLis has none; this one never does.
  */
 (() => {
   const BASE = new URLSearchParams(location.search).get('base') || 'http://127.0.0.1:4330';
@@ -83,6 +87,10 @@
     cursor = 0; lines = [];
     draw();
     void poll();
+  });
+  $('print').addEventListener('click', () => {
+    // The shell opens it as the print window, with its own title bar.
+    window.open(`${BASE}/print-window${linkId ? `?link=${encodeURIComponent(linkId)}` : ''}`, '_blank');
   });
   $('clear').addEventListener('click', () => { lines = []; draw(); });
   $('close').addEventListener('click', () => { window.close(); });

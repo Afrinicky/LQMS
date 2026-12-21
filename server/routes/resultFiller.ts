@@ -50,7 +50,7 @@ import {
   currentFillerDisplay, saveFillerDisplay, DEFAULT_FILLER_DISPLAY,
 } from '../services/identityRules.js';
 import { MAX_DECIMALS, decimalsFor } from '../../shared/constants/reportingPrecision.js';
-import { mergePatient, type DemographicInput, type PatientContext, type SpecimenDetails } from '../../shared/constants/patientContext.js';
+import { type DemographicInput, type PatientContext, type SpecimenDetails } from '../../shared/constants/patientContext.js';
 import { recall as recallPageMemory, remember as rememberPage, forget as forgetPage, type Observation } from '../services/resultFiller/pageMemory.js';
 import { calculate, type CalculationOutcome } from '../../shared/constants/calculationEngine.js';
 import { evaluateFormula } from '../../shared/constants/formulaEngine.js';
@@ -70,6 +70,8 @@ import { requireDevice } from '../services/resultFiller/devices.js';
 import { packageExtension, packagedExtensionVersion } from '../services/resultFiller/packaging.js';
 import { pullFromMother } from '../services/meshForwarder.js';
 import { serverProductName } from '../services/productName.js';
+import { detailsPayload, keptDetails, manualFrom, missingDetails, patientFrom, saveKeptDetails } from '../services/reportPatients.js';
+import { resolvePermission } from '../services/permissionResolver.js';
 
 const F = 'analyser_middleware.result_filler';
 
@@ -199,9 +201,14 @@ function instantFrom(date: string | null, time: string | null): string | null {
  *
  * The specimen date is the analyser's own run time where it sent one, so the
  * age is the age at the sample rather than the age today.
+ *
+ * Details a person entered by hand for this transmission — in the panel, or
+ * under Result Reports — are kept with it and come first, so a correction made
+ * once holds for every later fill and print of the same result.
  */
-function patientFor(body: any, transmission: { demographics: any; instrumentRunAt?: string | null; receivedAt?: string | null } | null): PatientContext {
-  return mergePatient({
+function patientFor(body: any, transmission: { id?: number; demographics: any; instrumentRunAt?: string | null; receivedAt?: string | null } | null): PatientContext {
+  const kept = transmission?.id ? keptDetails(getDb(), transmission.id) : null;
+  return patientFrom({
     lis: demographicsFrom(body),
     analyser: transmission ? {
       patientId: transmission.demographics?.patientId ?? null,
@@ -210,7 +217,7 @@ function patientFor(body: any, transmission: { demographics: any; instrumentRunA
       birthDate: transmission.demographics?.birthDate ?? null,
       age: transmission.demographics?.age ?? null,
     } : null,
-    manual: (body?.manualDemographics ?? null) as DemographicInput | null,
+    manual: manualFrom(kept, (body?.manualDemographics ?? null) as DemographicInput | null),
     /*
      * When the sample was DRAWN, in preference to when it was run.
      *
@@ -327,6 +334,12 @@ async function askTheMother(adapter: AdapterRow, candidates: IdentifierCandidate
  * about the sample barcode that is not on the record rather than about an
  * insurance number nobody expected to find.
  */
+/** The transmission the person chose in the panel, where it still matches; else the first. */
+function chosenOf<T extends { id: number }>(transmissions: T[], body: any): T | null {
+  const requested = Number(body?.messageId ?? 0);
+  return (requested ? transmissions.find(t => t.id === requested) : undefined) ?? transmissions[0] ?? null;
+}
+
 function verifyCandidates(db: any, adapter: AdapterRow, candidates: IdentifierCandidate[]) {
   const tried: Array<{ kind: string; label: string; value: string; status: string }> = [];
   let fallback: { verdict: ReturnType<typeof verifyIdentifier>; candidate: IdentifierCandidate } | null = null;
@@ -528,6 +541,10 @@ export function resultFillerRoutes() {
       rememberPage(getDb, adapter.id, (req.body?.demographicsTrace ?? []) as Observation[]);
     } catch { /* a page that cannot teach us anything still fills */ }
 
+    // The transmission the person chose in the panel, where they chose one.
+    const chosen = chosenOf(verdict.transmissions, req.body);
+    const patient = patientFor(req.body, chosen);
+
     res.json({
       status: verdict.status,
       label: VERIFY_STATUS_LABELS[verdict.status],
@@ -546,18 +563,23 @@ export function resultFillerRoutes() {
       corroborated: verdict.corroborated,
       // The patient, from the page and the transmission together, so the
       // panel can show what is known and what a calculation would still need.
-      patient: (() => patientFor(req.body, verdict.transmissions[0] ?? null))(),
+      patient,
       // What would be worked out from this transmission, and what any of it
       // is still waiting for, so the bench can supply it before filling.
       ...(() => {
-        const first = verdict.transmissions[0];
-        if (!first) return { calculated: [], pendingCalculations: [] };
-        const outcome = derive(first, patientFor(req.body, first), req.body);
+        if (!chosen) return { calculated: [], pendingCalculations: [] };
+        const outcome = derive(chosen, patient, req.body);
         return {
           calculated: outcome.results.map(r => ({ analyte: r.analyte, value: r.value, unit: r.unit, formulaKey: r.formulaKey })),
           pendingCalculations: outcome.pending,
         };
       })(),
+      // Whether the panel's print button prints for this person. Printing is
+      // the reports' permission, not the filler's.
+      mayPrint: resolvePermission(req.user!.id, 'analyser_middleware.reports', 'print').allowed,
+      // The details a report is not printed without that nobody holds yet,
+      // asked for when Print is pressed. A control run has no patient.
+      printNeeds: chosen && chosen.kind !== 'control' ? missingDetails(patient) : [],
       tried,
       scan: {
         identifiers,
@@ -580,6 +602,48 @@ export function resultFillerRoutes() {
         readings: t.readings.map(r => ({ code: r.code, analyte: r.analyte, value: r.value, unit: r.unit, flag: r.flag })),
       })),
     });
+  });
+
+  /**
+   * Keep a patient detail typed into the panel.
+   *
+   * Where nobody holds a patient's age or sex, the panel asks for it, and a
+   * person may correct one that is wrong. What they type is kept with the
+   * transmission exactly as a detail entered under Result Reports is, so the
+   * next fill and every print use it, and the audit trail records who entered
+   * it. Only the fields sent change; a field sent empty is no longer held by
+   * hand. The identifier is verified again, and the detail is kept only
+   * against a transmission that still matches the form.
+   */
+  router.post('/patient', requirePermission(F, 'view'), requireDevice, (req, res) => {
+    const db = getDb();
+    const adapter = db.prepare('SELECT * FROM rf_adapters WHERE adapter_code = ? AND is_active = 1')
+      .get(String(req.body?.adapterCode ?? '')) as AdapterRow | undefined;
+    if (!adapter) return res.status(404).json({ error: 'No active form adapter matches this page.' });
+
+    const { verdict } = verifyCandidates(db, adapter, candidatesFrom(req.body));
+    if (!statusAllowsFill(verdict.status)) return res.status(409).json({ error: verdict.summary, status: verdict.status });
+    const requested = Number(req.body?.messageId ?? 0);
+    const chosen = requested ? verdict.transmissions.find(t => t.id === requested) : undefined;
+    if (!chosen) return res.status(409).json({ error: 'That transmission no longer matches the identifier on this form.' });
+    if (chosen.kind === 'control') return res.status(409).json({ error: 'A control run has no patient.' });
+
+    const kept = keptDetails(db, chosen.id);
+    const sent = (req.body?.details ?? {}) as Record<string, unknown>;
+    const merged: Record<string, unknown> = {};
+    for (const field of ['patientId', 'patientName', 'sex', 'birthDate', 'age'] as const) {
+      merged[field] = Object.prototype.hasOwnProperty.call(sent, field) ? sent[field] : kept?.[field] ?? null;
+    }
+    const checked = detailsPayload(merged);
+    if ('error' in checked) return res.status(400).json({ error: checked.error });
+
+    const { before, after } = saveKeptDetails(db, chosen.id, checked.details, req.user!.id);
+    audit(req, {
+      action: 'update', entity: 'rf_report_patients', entityId: chosen.id,
+      oldValue: before ? { ...before, enteredBy: undefined, enteredAt: undefined } : null,
+      newValue: after ? { ...after, enteredBy: undefined, enteredAt: undefined, from: 'result filler' } : null,
+    });
+    res.json({ ok: true, kept: after });
   });
 
   /**

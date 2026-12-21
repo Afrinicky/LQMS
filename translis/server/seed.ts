@@ -48,11 +48,17 @@ const MODULES: Array<{ key: string; label: string; path: string }> = [
  * `view` on `analyser_middleware.overview` is what opens Live Monitoring and
  * the Message Explorer; `view` on `analyser_middleware.result_filler` is what
  * the extension itself authenticates against on every fill.
+ *
+ * They may also read and print a result as a laboratory report, from Result
+ * Reports or from the filler, and supply a patient detail the report cannot be
+ * printed without. The report's design, its examinations and its reference
+ * ranges stay with the administrator.
  */
 const STAFF_GRANTS: Array<[string, string[]]> = [
   ['analyser_middleware', ['view']],
   ['analyser_middleware.overview', ['view']],
   ['analyser_middleware.result_filler', ['view']],
+  ['analyser_middleware.reports', ['view', 'print']],
 ];
 
 /** Everything, for the one account that configures this installation. */
@@ -98,11 +104,16 @@ export function seedTransLis(db: Database.Database): void {
     const permId = (key: string, action: string) =>
       (db.prepare('SELECT id FROM permissions WHERE module_key = ? AND action = ?').get(key, action) as { id: number } | undefined)?.id;
 
+    // A product default is written at every start, so a right added in a later
+    // release reaches every installation. A right an administrator has set
+    // under Access Control is recorded as 'Access profile', and is left as set.
     const grant = (role: number, key: string, action: string, allowed: 0 | 1) => {
       const id = permId(key, action);
       if (!id) return;
-      db.prepare('INSERT OR REPLACE INTO role_permissions (role_id, permission_id, allowed, source) VALUES (?, ?, ?, ?)')
-        .run(role, id, allowed, 'Product default');
+      db.prepare(`INSERT INTO role_permissions (role_id, permission_id, allowed, source) VALUES (?, ?, ?, 'Product default')
+          ON CONFLICT(role_id, permission_id) DO UPDATE SET allowed = excluded.allowed, source = excluded.source
+          WHERE role_permissions.source = 'Product default'`)
+        .run(role, id, allowed);
     };
 
     const admin = roleId(ADMIN_PROFILE);
@@ -110,7 +121,7 @@ export function seedTransLis(db: Database.Database): void {
       for (const action of PERMISSION_ACTIONS) grant(admin, key, action, 1);
     }
 
-    // Staff are written as an explicit deny on everything first, then the three
+    // Staff are written as an explicit deny on everything first, then the
     // grants. Writing only the grants would leave every other key unrecorded,
     // and "unrecorded" is a different thing from "refused" the moment somebody
     // edits a profile — this way the refusal is on the record and visible.

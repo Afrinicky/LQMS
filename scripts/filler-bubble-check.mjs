@@ -73,6 +73,31 @@ console.log('----------------------------------------------------');
     /catch \(error\) \{[\s\S]{0,200}standBy\(\)/.test(tail));
 }
 
+console.log('\nThe print button beside the live transmissions');
+console.log('----------------------------------------------');
+{
+  const bubble = fs.readFileSync(path.join(EXT, 'bubble.js'), 'utf8');
+  const header = bubble.match(/<div class="hd">[\s\S]*?<\/div>/)?.[0] ?? '';
+  check('the header carries a print button immediately before the live button',
+    /<button class="print[^"]*"[^>]*>\$\{PRINT\}<\/button>\s*<button class="live"/.test(header));
+  check('and it stays hidden until the host says this person may print', /<button class="print hidden"/.test(header)
+    && /verdict\?\.mayPrint/.test(bubble));
+  check('it opens the print window through the worker', /ask\('openPrintWindow', request\)/.test(bubble));
+  check('the live panel has a print button of its own, for the analyser chosen there',
+    /class="lvprint/.test(bubble) && /ask\('openPrintWindow', \{ linkId: Number\(liveLinkId\) \|\| null \}\)/.test(bubble));
+  check('nothing is printed from inside the form any more', !/print\.html/.test(bubble) && !/data-ask-field="/.test(bubble));
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
+  check('the extension exposes no page to the forms', !(manifest.web_accessible_resources ?? []).length);
+  check('and carries no print page', !fs.existsSync(path.join(EXT, 'print.html')) && !fs.existsSync(path.join(EXT, 'print.js')));
+  const background = fs.readFileSync(path.join(EXT, 'background.js'), 'utf8');
+  check('the worker asks the host for a sign-in code for the window', /call\('\/auth\/handoff', \{ method: 'POST'/.test(background));
+  check('and opens the print page with the code after the #, never a token',
+    /\/print-window\?opened=\$\{Date\.now\(\)\}#handoff=\$\{encodeURIComponent\(handoff\.code\)\}/.test(background)
+    && !/print-window[^`]*sessionToken/.test(background));
+  check('as a window of its own, one at a time', /chrome\.windows\.create\(\{ url, type: 'popup'/.test(background)
+    && /heldPrintWindow\(\)/.test(background));
+}
+
 /* ==========================================================================
    In a real browser, against a host that never answers
    ======================================================================= */

@@ -50,6 +50,7 @@ import { listenHost, listenPort } from './network.js';
 import { startTransLisServices } from './services.js';
 import { meshRoutes } from '../../server/routes/mesh.js';
 import { startMeshForwarder } from '../../server/services/meshForwarder.js';
+import { startGraphCollector } from '../../server/services/instrumentBridge/graphics.js';
 
 /** Where the built TransLis renderer lives, when there is one. */
 function rendererDir(): string | null {
@@ -108,6 +109,8 @@ export function createTransLisServer() {
    * a child this sweeps nothing and costs nothing.
    */
   startMeshForwarder(getDb);
+  // Graph pictures an analyser had not yet written when its result arrived.
+  startGraphCollector(getDb);
   installFormulaStore(getDb);
 
   const app = express();

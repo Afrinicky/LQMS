@@ -1190,6 +1190,17 @@
   const MINIMISE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
     + ' stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 12h12"/></svg>';
 
+  /*
+   * A printer, in the same hand as the live icon beside it: the sheet going
+   * in, the body, the sheet coming out, and the same small light.
+   */
+  const PRINT = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+    + ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M7.5 8.5V4h9v4.5"/>'
+    + '<path d="M7.5 17H6a2.5 2.5 0 0 1-2.5-2.5V11A2.5 2.5 0 0 1 6 8.5h12a2.5 2.5 0 0 1 2.5 2.5v3.5A2.5 2.5 0 0 1 18 17h-1.5"/>'
+    + '<path d="M7.5 14h9v6h-9z"/>'
+    + '<circle cx="17" cy="11.3" r="1" fill="currentColor" stroke="none"/></svg>';
+
   const PANEL_CSS = `
 :host { all: initial; }
 *, *::before, *::after { box-sizing: border-box; }
@@ -1267,6 +1278,11 @@
 .hd button { background: transparent; border: 0; color: #CFE0FF; cursor: pointer; padding: 4px; border-radius: 8px;
   display: flex; align-items: center; }
 .hd button:hover { background: rgba(255,255,255,.14); }
+.hd button:disabled { opacity: .38; cursor: default; }
+.hd button:disabled:hover { background: transparent; }
+/* The report on its way to the print dialog: the printer breathes until it opens. */
+.hd button.working { opacity: 1; }
+.hd button.working svg { animation: pulse 1.1s ease-in-out infinite; }
 
 .body { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto;
   background: rgba(247, 249, 252, .55); }
@@ -1285,6 +1301,18 @@
 .needrow input { width: 96px; padding: 5px 7px; font: inherit; font-size: 12px; color: #16202E;
   border: 1px solid #CBD5E1; border-radius: 8px; background: #fff; }
 .needrow input:focus { outline: 2px solid #2DB7B2; outline-offset: 1px; border-color: #2DB7B2; }
+.needrow select { width: 96px; padding: 5px 7px; font: inherit; font-size: 12px; color: #16202E;
+  border: 1px solid #CBD5E1; border-radius: 8px; background: #fff; }
+.needrow select:focus { outline: 2px solid #2DB7B2; outline-offset: 1px; border-color: #2DB7B2; }
+.needrow.wide input, .needrow.wide select { width: 172px; }
+.btn.small { padding: 6px 10px; font-size: 11.5px; border-radius: 8px; }
+/* Correcting the patient's age or sex: a quiet text button on the row it corrects. */
+.row .fix { margin-left: auto; flex: 0 0 auto; background: none; border: 0; padding: 0 2px; cursor: pointer;
+  font: inherit; font-size: 10.5px; font-weight: 650; color: var(--accent, #1B3A6B); }
+.row .fix:hover { text-decoration: underline; text-underline-offset: 2px; }
+.row em.by { font-style: normal; font-weight: 400; color: #64748B; font-size: 10.5px; margin-left: 6px; }
+.fixing { display: flex; flex-direction: column; padding: 2px 0; }
+.fixing .pair { margin-top: 8px; }
 .hint { display: block; margin-top: 7px; color: #64748B; font-size: 10.5px; }
 .card { background: #fff; border: 1px solid #E2E8F0; border-radius: 10px; padding: 10px 11px; display: flex;
   flex-direction: column; gap: 7px; }
@@ -1332,6 +1360,12 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
 .lvhd select { flex: 1; font: inherit; font-size: 12px; padding: 6px 8px; border-radius: 8px;
   border: 1px solid #CBD5E1; background: #fff; color: #16202E; }
 .lvstate { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: #64748B; }
+/* The print window, for a result on the analyser chosen here. */
+.lvprint { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px;
+  padding: 0; border-radius: 8px; border: 1px solid #CBD5E1; background: #fff; color: #1B3A6B; cursor: pointer; }
+.lvprint:hover:not(:disabled) { background: #EEF3FB; }
+.lvprint:disabled { opacity: .45; cursor: default; }
+.lvprint.working svg { animation: pulse 1.1s ease-in-out infinite; }
 .feed { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none;
   max-height: 46vh; overflow-y: auto; }
 .feed li { display: flex; gap: 8px; font-size: 11.5px; line-height: 1.5; padding: 7px 9px;
@@ -1388,6 +1422,22 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     standBy: null,
     /** What SECHLIMS called the last refusal, when it refused. */
     errorCode: null,
+    /** The print window is being opened. */
+    printing: false,
+    /** A patient detail is being kept with the result. */
+    saving: false,
+    /** The patient's age and sex open for correction, with what has been typed. */
+    correcting: null,
+    /** An age or sex typed into the awaiting card, until it has been kept. */
+    typedDetails: {},
+    /** This form has been populated for the sample on it. */
+    populated: false,
+    /**
+     * The calculated values this panel wrote into the form, box by box. A
+     * corrected age or sex rewrites these and nothing else: a box somebody
+     * has typed into since is theirs.
+     */
+    written: [],
   };
 
   /**
@@ -1442,6 +1492,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         <div class="hd">
           <span class="av">${ICON}</span>
           <span class="ti"><strong>SECHLIMS Result Filler</strong><small class="form-name">Checking this page…</small></span>
+          <button class="print hidden" title="Print the report" aria-label="Print the report">${PRINT}</button>
           <button class="live" title="Live transmissions" aria-label="Live transmissions">${LIVE}</button>
           <button class="min" title="Minimise" aria-label="Minimise">${MINIMISE}</button>
           <button class="close" title="Close" aria-label="Close">${CLOSE}</button>
@@ -1466,6 +1517,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       footer: wrap.querySelector('.ft'),
       close: wrap.querySelector('.close'),
       live: wrap.querySelector('.live'),
+      print: wrap.querySelector('.print'),
       min: wrap.querySelector('.min'),
       panelEl: wrap.querySelector('.panel'),
       liveWrap: wrap.querySelector('.livewrap'),
@@ -1477,6 +1529,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     // on the host was the earlier behaviour and the wrong one: the browser's
     // own session is not the extension's, so the tab landed on a login page.
     elements.live.addEventListener('click', event => { event.stopPropagation(); void toggleLive(); });
+    // The print window, on this result. Shown only to somebody who may print reports.
+    elements.print.addEventListener('click', event => { event.stopPropagation(); void printReport(); });
     elements.min.addEventListener('click', event => {
       event.stopPropagation();
       elements.panelEl.classList.toggle('min');
@@ -1632,12 +1686,39 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
      */
     if (patient.ageDetail?.label) parts.push(patient.ageDetail.label);
     else if (patient.age !== null && patient.age !== undefined) parts.push(`${patient.age} yr`);
-    if (parts.length) {
+    /*
+     * The age and sex can be corrected here. What is entered is kept with the
+     * result, the calculations are worked out again, and the boxes this panel
+     * filled with them are rewritten.
+     */
+    const correctable = Boolean(state.verdict?.mayFill) && chosenTransmission()?.kind !== 'control';
+    if (state.correcting && correctable) {
+      rows.push(correctionBlock());
+    } else if (parts.length) {
       const conflict = (patient.conflicts || []).length
         ? `<span class="flag warn">${escapeHtml((patient.conflicts || []).map(c => c.field).join(', '))} differs</span>` : '';
-      rows.push(`<div class="row"><span>Patient details</span><strong>${escapeHtml(parts.join(' · '))}${conflict}</strong></div>`);
+      // Marked where a person entered it, as the report marks it.
+      const byHand = ['sex', 'age', 'birthDate'].some(field => patient.sources?.[field] === 'manual')
+        ? '<em class="by">by hand</em>' : '';
+      const fix = correctable ? '<button class="fix" data-fix="open" title="Correct the age or sex">Correct</button>' : '';
+      rows.push(`<div class="row"><span>Patient details</span><strong>${escapeHtml(parts.join(' · '))}${conflict}${byHand}</strong>${fix}</div>`);
     }
     return rows.join('');
+  }
+
+  /** The age and sex, open for correction. */
+  function correctionBlock() {
+    const fixing = state.correcting;
+    return `<div class="fixing" role="group" aria-label="Correct the patient details">
+      <label class="needrow wide"><span>Sex</span>${detailInput('sex', fixing.sex, 'data-fix-field')}</label>
+      <label class="needrow wide"><span>Age</span>${detailInput('age', fixing.age, 'data-fix-field')}</label>
+      ${fixing.error ? `<p class="msg err">${escapeHtml(fixing.error)}</p>` : ''}
+      <small class="hint">Kept with this result and used for its calculations${state.populated ? ', and the calculated boxes this panel filled are rewritten' : ''}.</small>
+      <div class="pair">
+        <button class="btn small" data-fix="save" ${state.saving ? 'disabled' : ''}>${state.saving ? 'Saving…' : 'Save'}</button>
+        <button class="btn small ghost" data-fix="cancel">Cancel</button>
+      </div>
+    </div>`;
   }
 
   /*
@@ -1649,23 +1730,35 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
    * not send, and typing one in would put a number nobody measured into a
    * patient's record.
    */
-  const NEED_LABELS = { age: 'Age in years', sex: 'Sex', weight: 'Weight in kg', height: 'Height in cm' };
+  const NEED_LABELS = { age: 'Age', sex: 'Sex', weight: 'Weight in kg', height: 'Height in cm' };
+  /**
+   * The details kept with the result once typed, as against those used for
+   * this form only. An age or a sex belongs to the patient and is printed on
+   * the report; a weight is the day's.
+   */
+  const KEPT_NEEDS = new Set(['age', 'sex']);
 
   function pendingBlock() {
     const pending = (state.verdict?.pendingCalculations || []).filter(p => (p.missingPatient || []).length);
     if (!pending.length) return '';
     const wanted = [...new Set(pending.flatMap(p => p.missingPatient || []))];
-    const rows = wanted.map(need => `
+    const rows = wanted.map(need => KEPT_NEEDS.has(need) ? `
+      <label class="needrow">
+        <span>${escapeHtml(NEED_LABELS[need])}</span>
+        ${detailInput(need, state.typedDetails[need] ?? '', 'data-keep')}
+      </label>` : `
       <label class="needrow">
         <span>${escapeHtml(NEED_LABELS[need] || need)}</span>
-        <input class="need" data-need="${escapeHtml(need)}" type="${need === 'sex' ? 'text' : 'number'}"
-          value="${escapeHtml(state.manualInputs[need] || '')}"
-          placeholder="${need === 'sex' ? 'M or F' : ''}" />
+        <input class="need" data-need="${escapeHtml(need)}" type="number"
+          value="${escapeHtml(state.manualInputs[need] || '')}" />
       </label>`).join('');
+    const one = wanted.length === 1;
+    const kept = wanted.some(need => KEPT_NEEDS.has(need))
+      ? ' An age or sex entered here is kept with the result and printed on its report.' : '';
     return `<div class="card">
       <div class="row"><span>Awaiting</span><strong>${escapeHtml(pending.map(p => p.analyte).join(', '))}</strong></div>
       ${rows}
-      <small class="hint">Supply these and press Re-check. Everything else populates without them.</small>
+      <small class="hint">Calculated as soon as ${one ? 'it is' : 'these are'} entered.${kept} Everything else populates without ${one ? 'it' : 'them'}.</small>
     </div>`;
   }
 
@@ -1719,6 +1812,272 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
   function extremeToken(extreme) {
     const tidy = value => String(value ?? '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
     return `${tidy(extreme.analyte)}|${tidy(extreme.unit)}|${extreme.value}`;
+  }
+
+  /* ==========================================================================
+     The report
+     --------------------------------------------------------------------------
+     The printer in the header opens the print window on this result: a
+     window of the host's own, where the details a report needs are
+     completed, the report is authorised and commented on, and it is printed.
+     What the form says about the patient and the specimen goes with it, so
+     the window shows the result as the form does. Where the form matches no
+     transmission, the window opens on its list, to find the result there.
+     Filling never waits on any of it.
+
+     An age or sex entered here, supplied to a calculation or corrected, is
+     kept with the transmission exactly as one entered under Result Reports
+     is. The calculations are worked out again at once, and a form already
+     populated has the calculated boxes this panel filled brought up to date.
+     ======================================================================= */
+  /** The transmission the panel is showing: the one chosen, or the first. */
+  function chosenTransmission() {
+    const offered = state.verdict?.transmissions || [];
+    return offered.find(t => String(t.id) === String(state.chosenId)) ?? offered[0] ?? null;
+  }
+
+  /** A box for one patient detail. */
+  function detailInput(field, value, attribute) {
+    if (field === 'sex') {
+      return `<select ${attribute}="sex">
+        <option value="">Choose</option>
+        <option value="M"${value === 'M' ? ' selected' : ''}>Male</option>
+        <option value="F"${value === 'F' ? ' selected' : ''}>Female</option>
+      </select>`;
+    }
+    return `<input ${attribute}="${escapeHtml(field)}" type="text" value="${escapeHtml(value ?? '')}"${field === 'age' ? ' placeholder="45 years"' : ''} />`;
+  }
+
+  function setPrintButton() {
+    const button = elements.print;
+    if (!button) return;
+    const verdict = state.verdict;
+    // For somebody who may print reports, on a form being worked.
+    const offered = Boolean(state.adapter && verdict?.mayPrint);
+    button.classList.toggle('hidden', !offered);
+    if (!offered) return;
+    const ready = Boolean(verdict.mayFill && chosenTransmission());
+    button.disabled = state.printing || state.saving;
+    button.classList.toggle('working', state.printing);
+    const title = state.printing ? 'Opening the print window' : ready ? 'Print the report' : 'Print a report';
+    button.title = title;
+    button.setAttribute('aria-label', title);
+  }
+
+  /** Open the print window: on this result where the form matches one, and on the list where it does not. */
+  async function printReport() {
+    if (state.printing || state.saving || !state.adapter || !state.verdict?.mayPrint) return;
+    const chosen = state.verdict.mayFill ? chosenTransmission() : null;
+    const request = chosen
+      ? { messageId: chosen.id, linkId: chosen.linkId ?? null, ...pageDetails(), confirmedExtremes: state.confirmedExtremes }
+      : { linkId: state.verdict.transmissions?.[0]?.linkId ?? null };
+    state.printing = true;
+    state.error = null;
+    render();
+    const answer = await ask('openPrintWindow', request);
+    state.printing = false;
+    if (!answer.ok) state.error = `The print window did not open. ${answer.error}`;
+    render();
+  }
+
+  /** What the form itself says about the patient and the specimen, so the report says the same. */
+  function pageDetails() {
+    const found = state.scan.demographics || {};
+    const pick = keys => Object.fromEntries(keys.map(key => [key, found[key] ?? null]));
+    return {
+      lis: pick(['patientId', 'patientName', 'firstName', 'middleNames', 'lastName', 'sex', 'birthDate', 'age']),
+      specimen: {
+        sampleName: found.sampleName ?? null,
+        collectionDate: found.specimenDate ?? null,
+        collectionTime: found.collectionTime ?? null,
+        collectionLocation: found.collectionLocation ?? null,
+      },
+    };
+  }
+
+  /**
+   * Keep patient details with the transmission on show.
+   *
+   * The host verifies the identifier again and keeps them only against a
+   * transmission that still matches this form; the audit trail records who
+   * entered them. Answers whether they were kept, and why not.
+   */
+  let keeping = Promise.resolve();
+  function keepDetails(details) {
+    const run = async () => {
+      const chosen = chosenTransmission();
+      if (!state.adapter || !chosen) return { ok: false, error: 'This form no longer matches a transmission.' };
+      state.saving = true;
+      state.busy = true;
+      render();
+      const answer = await ask('savePatient', {
+        adapterCode: state.adapter.adapterCode,
+        detectedIdentifiers: state.scan.identifiers,
+        messageId: chosen.id,
+        details,
+      });
+      state.saving = false;
+      state.busy = false;
+      render();
+      return answer.ok ? { ok: true } : { ok: false, error: answer.error };
+    };
+    // One at a time, so two details typed in quick succession are both kept.
+    const turn = keeping.then(run, run);
+    keeping = turn.catch(() => null);
+    return turn;
+  }
+
+  /** The patient changed: ask again, and bring the calculated boxes this panel filled up to date. */
+  async function afterDetailsChanged() {
+    await refresh({ force: true });
+    if (state.populated) await rewriteCalculated();
+  }
+
+  /** An age or sex typed into the awaiting card: kept, and the calculation runs. */
+  async function keepTyped(field, raw) {
+    const value = String(raw ?? '').trim();
+    state.typedDetails[field] = value;
+    if (!value) return;
+    const kept = await keepDetails({ [field]: value });
+    if (!kept.ok) { state.error = kept.error; render(); return; }
+    delete state.typedDetails[field];
+    await afterDetailsChanged();
+  }
+
+  function openCorrection() {
+    const patient = state.verdict?.patient;
+    const sex = patient?.sex ?? '';
+    const age = patient?.ageDetail?.label
+      || (patient?.age !== null && patient?.age !== undefined ? `${patient.age} years` : '');
+    state.correcting = { sex, age, was: { sex, age }, error: null };
+    render();
+    requestAnimationFrame(() => elements.body?.querySelector('[data-fix-field]')?.focus());
+  }
+
+  async function saveCorrection() {
+    const fixing = state.correcting;
+    if (!fixing || state.saving) return;
+    // Only what was changed: an untouched detail stays with whatever holds it.
+    const changed = {};
+    for (const field of ['sex', 'age']) {
+      const now = String(fixing[field] ?? '').trim();
+      if (now !== String(fixing.was[field] ?? '').trim()) changed[field] = now;
+    }
+    if (!Object.keys(changed).length) { state.correcting = null; render(); return; }
+    const kept = await keepDetails(changed);
+    if (!kept.ok) {
+      if (state.correcting) state.correcting.error = kept.error;
+      render();
+      return;
+    }
+    state.correcting = null;
+    await afterDetailsChanged();
+  }
+
+  /** Mark the boxes a plan fills with a calculated parameter rather than a measured one. */
+  function markCalculated(entries, plan) {
+    const calculated = new Set((plan.calculated || []).map(result => norm(result.analyte)));
+    const sources = plan.mode === 'detected' ? plan.assignments || [] : plan.fields || [];
+    entries.forEach((entry, index) => {
+      const source = sources[index];
+      entry.calculated = Boolean(source) && calculated.has(norm(source.sourceCode || source.analyte));
+    });
+  }
+
+  /** Note which calculated values are in the form because this panel put them there. */
+  function rememberWritten(entries) {
+    for (const entry of entries) {
+      if (!entry.calculated || !entry.element) continue;
+      const now = textOf(entry.element);
+      if (!now || norm(now) !== norm(entry.value)) continue;
+      state.written = state.written.filter(written => written.element !== entry.element);
+      state.written.push({ element: entry.element, value: now, label: entry.label });
+    }
+  }
+
+  /**
+   * The patient's age or sex changed after the form was populated.
+   *
+   * The calculated values are worked out again and written into the boxes
+   * this panel filled with them. A box somebody has typed into since is left
+   * as they left it, a calculation that can now run fills its empty box, and
+   * one that can no longer run has the figure it left taken away rather than
+   * left standing. A measured value is never touched.
+   */
+  async function rewriteCalculated() {
+    if (!state.adapter || !state.verdict?.mayFill || !state.populated) return;
+    state.busy = true;
+    render();
+    state.scan = scanPage();
+    // The request Populate makes, for the transmission on show. The match was
+    // confirmed when the form was populated.
+    const response = await ask('populate', {
+      adapterCode: state.adapter.adapterCode,
+      detectedIdentifiers: state.scan.identifiers,
+      detectedDemographics: state.scan.demographics || {},
+      demographicsTrace: state.scan.demographicsTrace || [],
+      confirmedExtremes: state.confirmedExtremes,
+      manualInputs: state.manualInputs,
+      detectedFields: state.scan.fields,
+      messageId: state.chosenId || undefined,
+      confirmed: true,
+      url: location.href,
+      title: document.title,
+    });
+    state.busy = false;
+    if (!response.ok) { state.error = response.error; render(); return; }
+
+    const plan = response.data;
+    const entries = plan.mode === 'detected' ? resolveAssignments(plan) : resolveConfigured(plan);
+    markCalculated(entries, plan);
+    const current = entries.filter(entry => entry.calculated && entry.element);
+
+    let filled = 0;
+    let overwritten = 0;
+    const updated = [];
+    const left = [];
+    const cleared = [];
+    const failures = [];
+    for (const entry of current) {
+      const before = state.written.find(written => written.element === entry.element);
+      const now = textOf(entry.element);
+      // A figure somebody typed, or one they have changed since it was filled.
+      if (before ? now !== before.value : now !== '') { left.push(entry.label); continue; }
+      if (norm(now) === norm(entry.value)) continue;
+      if (setValue(entry.element, entry.value)) {
+        filled++;
+        if (now) overwritten++;
+        updated.push(entry.label);
+        flash(entry.element, now ? 'warn' : 'ok');
+      } else {
+        failures.push(`${entry.label}: this field would not take the value ${entry.value}`);
+      }
+    }
+    for (const before of state.written) {
+      if (current.some(entry => entry.element === before.element)) continue;
+      if (!document.contains(before.element) || textOf(before.element) !== before.value) continue;
+      if (setValue(before.element, '')) { cleared.push(before.label); flash(before.element, 'warn'); }
+    }
+    state.written = state.written.filter(written => !cleared.includes(written.label));
+    rememberWritten(current);
+    await report(plan, filled, left.length + failures.length, overwritten, failures);
+
+    const said = [];
+    if (updated.length) said.push(`Updated for the patient details: ${updated.join(', ')}.`);
+    if (cleared.length) said.push(`${cleared.join(', ')} cleared, as ${cleared.length === 1 ? 'it' : 'they'} can no longer be calculated.`);
+    if (left.length) said.push(`${left.join(', ')} left as typed.`);
+    state.notice = said.length ? `${said.join(' ')} Review and save as usual.` : null;
+    state.error = failures.length ? failures.join(' · ') : null;
+    render();
+  }
+
+  /** Another sample, or another page: nothing about the last one carries over. */
+  function forgetSample() {
+    state.correcting = null;
+    state.typedDetails = {};
+    state.populated = false;
+    state.written = [];
+    state.chosenId = '';
   }
 
   /* ==========================================================================
@@ -1800,6 +2159,11 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
   let liveCursor = 0;
   let liveLinkId = '';
   let liveRows = [];
+  /** The chosen link as the host last described it. */
+  let liveLink = null;
+  /** The print window is being opened from here, or did not open. */
+  let livePrinting = false;
+  let liveError = null;
 
   async function toggleLive() {
     const showing = !elements.liveWrap.classList.contains('hidden');
@@ -1824,6 +2188,8 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     const fromHere = state.verdict?.transmissions?.[0]?.linkId;
     liveLinkId = String(fromHere && liveRows.some(r => r.id === fromHere) ? fromHere : liveRows[0].id);
     liveCursor = 0;
+    liveLink = null;
+    liveError = null;
     renderLive([], null);
     await pollLive();
     liveTimer = setInterval(() => { void pollLive(); }, 2500);
@@ -1840,6 +2206,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     const answer = await ask('liveEvents', { linkId: liveLinkId, after: liveCursor });
     if (!answer.ok) { renderLive([], null, answer.error); return; }
     liveCursor = answer.data.cursor ?? liveCursor;
+    liveLink = answer.data.link ?? liveLink;
     renderLive(answer.data.events ?? [], answer.data.link, null, true);
   }
 
@@ -1862,18 +2229,41 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
             <li class="${liveTone(event.level)}"><b>${escapeHtml(String(event.at ?? '').slice(11, 19) || '--:--:--')}</b>
             <span>${escapeHtml(event.text)}</span></li>`).join('')}</ul>`;
 
+    // Hidden only where the host has said this person may not print reports.
+    const printable = !(state.verdict && !state.verdict.mayPrint);
+    const printTitle = livePrinting ? 'Opening the print window' : 'Print a result from this analyser';
     elements.liveWrap.innerHTML = `
       <div class="lvhd">
         <select class="lvpick" aria-label="Analyser">${options}</select>
         <span class="lvstate">${escapeHtml(link?.state ? String(link.state) : 'live')}</span>
+        ${printable ? `<button class="lvprint${livePrinting ? ' working' : ''}" title="${printTitle}" aria-label="${printTitle}"${livePrinting ? ' disabled' : ''}>${PRINT}</button>` : ''}
       </div>
+      ${liveError ? `<div class="msg err">${escapeHtml(liveError)}</div>` : ''}
       ${body}`;
     elements.liveWrap.querySelector('.lvpick')?.addEventListener('change', event => {
       liveLinkId = event.target.value;
       liveCursor = 0;
+      liveLink = null;
+      liveError = null;
       seenEvents.length = 0;
       void pollLive();
     });
+    elements.liveWrap.querySelector('.lvprint')?.addEventListener('click', event => {
+      event.stopPropagation();
+      void printFromLive();
+    });
+  }
+
+  /** The print window, on the list of results from the analyser chosen in the live panel. */
+  async function printFromLive() {
+    if (livePrinting) return;
+    livePrinting = true;
+    liveError = null;
+    renderLive([], liveLink, null, true);
+    const answer = await ask('openPrintWindow', { linkId: Number(liveLinkId) || null });
+    livePrinting = false;
+    if (!answer.ok) liveError = `The print window did not open. ${answer.error}`;
+    renderLive([], liveLink, null, true);
   }
 
   function liveTone(level) {
@@ -1911,6 +2301,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
 
   function render() {
     setDot();
+    setPrintButton();
     if (!elements.panel || !state.open) return;
     if (!state.adapter) { renderStandBy(); return; }
 
@@ -1974,7 +2365,16 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     parts.push(extremeBlock());
     parts.push(pendingBlock());
 
+    /*
+     * A box being typed in keeps the cursor when the panel is redrawn round
+     * it, which it now is as soon as a detail is entered.
+     */
+    const focused = shadow?.activeElement;
+    const focusKey = focused && ['data-need', 'data-keep', 'data-fix-field']
+      .map(name => (focused.getAttribute?.(name) ? `[${name}="${focused.getAttribute(name)}"]` : null))
+      .find(Boolean);
     elements.body.innerHTML = parts.join('\n');
+    if (focusKey) elements.body.querySelector(focusKey)?.focus();
     requestAnimationFrame(clampIntoView);
     for (const box of elements.body.querySelectorAll('.need')) {
       box.addEventListener('input', event => {
@@ -1983,7 +2383,31 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         if (value) state.manualInputs[name] = value;
         else delete state.manualInputs[name];
       });
+      // Used at once: the calculation waiting on it is asked for again.
+      box.addEventListener('change', () => { void refresh({ force: true }); });
     }
+    // An age or sex a calculation is waiting on: kept with the result as soon as it is entered.
+    for (const box of elements.body.querySelectorAll('[data-keep]')) {
+      const field = box.getAttribute('data-keep');
+      box.addEventListener('input', event => { state.typedDetails[field] = event.target.value; });
+      box.addEventListener('change', event => { void keepTyped(field, event.target.value); });
+    }
+    // Correcting the age or sex.
+    elements.body.querySelector('[data-fix="open"]')?.addEventListener('click', () => openCorrection());
+    for (const box of elements.body.querySelectorAll('[data-fix-field]')) {
+      const field = box.getAttribute('data-fix-field');
+      const hold = event => { if (state.correcting) state.correcting[field] = event.target.value; };
+      box.addEventListener('input', hold);
+      box.addEventListener('change', hold);
+      box.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        event.stopPropagation();
+        void saveCorrection();
+      });
+    }
+    elements.body.querySelector('[data-fix="save"]')?.addEventListener('click', () => { void saveCorrection(); });
+    elements.body.querySelector('[data-fix="cancel"]')?.addEventListener('click', () => { state.correcting = null; render(); });
     /*
      * Agreeing to an extreme reading re-asks the host at once, so the held
      * calculations appear without a second click. The agreement is kept on
@@ -2002,7 +2426,9 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     }
     elements.body.querySelector('.pick')?.addEventListener('change', event => {
       state.chosenId = event.target.value;
-      render();
+      state.correcting = null;
+      // Its own patient, calculations and report, asked for at once.
+      void refresh({ force: true });
     });
 
     renderFooter(verdict);
@@ -2154,6 +2580,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       return;
     }
     if (!force && shape === state.lastShape && state.verdict) { render(); return; }
+    if (identifier.value !== state.lastIdentifier) forgetSample();
 
     state.busy = true; state.error = null; state.notice = null; state.held = []; render();
     const response = await ask('verify', {
@@ -2167,6 +2594,9 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       confirmedExtremes: state.confirmedExtremes,
       manualInputs: state.manualInputs,
       detectedFields: state.scan.fields,
+      // The transmission chosen in the panel, so the patient and the
+      // calculations shown are that transmission's.
+      messageId: state.chosenId || undefined,
       url: location.href,
       title: document.title,
     });
@@ -2176,7 +2606,9 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       state.verdict = null;
     } else {
       state.verdict = response.data;
-      state.chosenId = response.data.transmissions?.[0]?.id ?? '';
+      // Chosen stays chosen, while it is still offered.
+      const offered = response.data.transmissions || [];
+      state.chosenId = offered.some(t => String(t.id) === String(state.chosenId)) ? state.chosenId : offered[0]?.id ?? '';
       state.lastShape = shape;
       state.lastIdentifier = identifier.value;
     }
@@ -2227,6 +2659,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
     state.mismatch = null;
     const plan = response.data;
     const entries = plan.mode === 'detected' ? resolveAssignments(plan) : resolveConfigured(plan);
+    markCalculated(entries, plan);
 
     const unresolvedRequired = entries.filter(entry => !entry.element && entry.required);
     if (unresolvedRequired.length) {
@@ -2287,6 +2720,10 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
         if (setValue(entry.element, entry.value)) { filled++; overwritten++; flash(entry.element, 'warn'); }
       }
     }
+    // What this panel put where a calculated parameter goes, so that a
+    // corrected age or sex rewrites those boxes and no others.
+    rememberWritten(targets);
+    state.populated = true;
 
     if (occupied.length && !overwrite && policy === 'confirm') {
       state.held = occupied;
@@ -2380,6 +2817,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       if (setValue(entry.element, entry.value)) { filled++; overwritten++; flash(entry.element, 'warn'); }
       else context.failures.push(`${entry.label}: this field would not take the value`);
     }
+    rememberWritten(state.held);
     await report(context.plan, filled, context.failures.length, overwritten, context.failures);
     state.notice = `${filled} field(s) populated, ${overwritten} overwritten. Review and save as usual.`;
     state.held = []; state.heldPlan = null;
@@ -2505,6 +2943,7 @@ select.pick { width: 100%; font: inherit; font-size: 11.5px; padding: 5px 7px; b
       if (location.href === state.lastUrl) return;
       state.lastUrl = location.href;
       state.verdict = null; state.lastShape = ''; state.held = []; state.notice = null;
+      forgetSample();
       void evaluate();
     };
     window.addEventListener('sechlims:navigated', onMove);

@@ -35,6 +35,7 @@ import { audit } from '../services/auditService.js';
 import { parseIntNullable } from './routeHelpers.js';
 import { getBridge, resolveTapTarget } from '../services/instrumentBridge/index.js';
 import { diagnoseWatchPathAsync, forgetWatchPath } from '../services/instrumentBridge/watchPath.js';
+import { checkGraphFolder, lookAgain } from '../services/instrumentBridge/graphics.js';
 import { cleanTransmission, detectProtocol, effectiveProtocol, parseFor } from '../services/instrumentBridge/protocols.js';
 import {
   INSTRUMENT_PROFILES, LINK_MODES, LINK_PROTOCOLS, LINK_ROLES, LINK_ROLE_LABELS,
@@ -401,7 +402,26 @@ export function instrumentLinkRoutes() {
       autoStart: b.autoStart !== undefined ? (b.autoStart ? 1 : 0) : (existing.auto_start ?? 1),
       isActive: b.isActive !== undefined ? (b.isActive ? 1 : 0) : (existing.is_active ?? 1),
       notes: pick(b.notes, existing.notes) ?? null,
+      // Graphs: whether to keep the pictures this analyser names, and where it writes them.
+      graphsEnabled: b.graphsEnabled !== undefined ? (b.graphsEnabled ? 1 : 0) : (existing.graphs_enabled ?? 0),
+      graphFolder: String(pick(b.graphFolder, existing.graph_folder) ?? '').trim() || null,
     };
+  }
+
+  /**
+   * The graph settings, saved on their own.
+   *
+   * They do not touch the connection, so they are written apart from the
+   * statements that restart it. A changed setting also looks again for the
+   * pictures the link missed in the last day, which is what somebody who has
+   * just corrected a mistyped folder is expecting to see.
+   */
+  function saveGraphSettings(db: any, id: number, v: ReturnType<typeof body>, existing: any = {}) {
+    db.prepare('UPDATE instrument_links SET graphs_enabled = ?, graph_folder = ? WHERE id = ?')
+      .run(v.graphsEnabled, v.graphFolder, id);
+    const changed = Number(existing.graphs_enabled ?? 0) !== v.graphsEnabled
+      || String(existing.graph_folder ?? '') !== String(v.graphFolder ?? '');
+    if (changed && v.graphsEnabled && v.graphFolder) lookAgain(db, id);
   }
 
   /**
@@ -576,6 +596,7 @@ export function instrumentLinkRoutes() {
         v.closeAfterMessage, v.autoStart, v.isActive, v.notes, req.user!.id);
 
     const id = Number(result.lastInsertRowid);
+    saveGraphSettings(db, id, v);
     if (v.isActive && v.autoStart) bridge.restart(id);
     audit(req, { action: 'create', entity: 'instrument_links', entityId: id, newValue: { code, ...v, analyteMap: undefined } });
     res.status(201).json({ id, linkCode: code, ...currentState(db, id) });
@@ -607,6 +628,7 @@ export function instrumentLinkRoutes() {
         v.lhimsPassword, v.lhimsMapKey, v.measureMap, v.tapPath,
         v.fetchEnabled, v.fetchIntervalSeconds, v.filePattern, v.archivePath, v.deleteAfterRead,
         v.closeAfterMessage, v.autoStart, v.isActive, v.notes, req.params.id);
+    saveGraphSettings(db, Number(req.params.id), v, existing);
 
     // Settings changed means the socket has to be rebuilt; a link that is now
     // LHIMS's, or now inactive, is stopped rather than restarted.
@@ -617,6 +639,20 @@ export function instrumentLinkRoutes() {
     bridge.restart(Number(req.params.id));
     audit(req, { action: 'edit', entity: 'instrument_links', entityId: req.params.id, oldValue: { role: existing.role, port: existing.listen_port }, newValue: { role: v.role, port: v.listenPort } });
     res.json(currentState(db, Number(req.params.id)));
+  });
+
+  /**
+   * Can the pictures folder be read, and does it hold pictures?
+   *
+   * Asked by the link form before saving, so a folder on the wrong computer
+   * is found by the person typing it rather than by a report with empty
+   * graph frames.
+   */
+  router.post('/graph-folder/check', requirePermission(MODULE, 'edit'), async (req, res) => {
+    const folder = String(req.body?.folder ?? '').trim();
+    if (!folder) return res.status(400).json({ error: 'Enter the folder the analyser saves its graphs in.' });
+    try { res.json(await checkGraphFolder(folder)); }
+    catch (error) { res.status(500).json({ error: (error as Error).message }); }
   });
 
   router.delete('/:id', numericOnly, requirePermission(MODULE, 'edit'), (req, res) => {

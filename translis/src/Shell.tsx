@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
-  Cable, LogOut, PanelLeftClose, PanelLeftOpen, Radio, Settings2, Waypoints,
+  Cable, LogOut, PanelLeftClose, PanelLeftOpen, PenLine, Radio, Settings2, Waypoints,
 } from 'lucide-react';
 import { useAuth } from '../../src/hooks/useAuth';
+import { usePermissions } from '../../src/hooks/usePermissions';
 import { ThemeToggle } from '../../src/components/ui/ThemeToggle';
+import { SignatureModal } from '../../src/components/SignatureModal';
 import { useInstallation } from './useInstallation';
 import TitleBar, { hasWindowFrame } from './TitleBar';
 
@@ -24,8 +26,12 @@ function initials(name?: string | null) {
 
 export default function Shell({ configures, children }: { configures: boolean; children: React.ReactNode }) {
   const { user, logout } = useAuth();
+  const { can } = usePermissions();
   const { installation } = useInstallation();
   const [collapsed, setCollapsed] = useState(false);
+  const [showSignature, setShowSignature] = useState(false);
+  // Only an account that authorises reports signs anything here.
+  const signs = can('analyser_middleware.reports', 'approve');
 
   return (
     <div className={`app-shell ${hasWindowFrame() ? 'framed' : ''} ${collapsed ? 'collapsed' : ''}`}>
@@ -86,6 +92,10 @@ export default function Shell({ configures, children }: { configures: boolean; c
                 <span>{user?.roleName ?? 'Staff'}</span>
               </span>
             </span>
+            {signs && (
+              <button className="icon-btn" type="button" aria-label="My signature" title="My signature"
+                onClick={() => setShowSignature(true)}><PenLine size={18} /></button>
+            )}
             <ThemeToggle />
             <button className="icon-btn" type="button" aria-label="Sign out" title="Sign out"
               onClick={() => { void logout(); }}><LogOut size={18} /></button>
@@ -94,6 +104,7 @@ export default function Shell({ configures, children }: { configures: boolean; c
 
         <section className="content">{children}</section>
       </main>
+      {showSignature && <SignatureModal endpoint="/translis/me/signature" onClose={() => setShowSignature(false)} />}
     </div>
   );
 }

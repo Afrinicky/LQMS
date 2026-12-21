@@ -73,8 +73,45 @@ export function needsHostConfig(): boolean {
 }
 console.log('[renderer] API_BASE resolved to', API_BASE);
 
-export function getToken() { return localStorage.getItem('sech_lims_token'); }
-export function setToken(token: string | null) { if (token) localStorage.setItem('sech_lims_token', token); else localStorage.removeItem('sech_lims_token'); }
+/*
+ * A window that keeps a sign-in of its own.
+ *
+ * The print window can be opened by the Result Filler, in a browser that may
+ * be signed in to this host as somebody else in another tab, and a person may
+ * sign in to the window as themselves to authorise a report. Either way the
+ * window's session is held for that window alone, in its session storage, and
+ * the browser's own session is left as it was. Once a window holds its own
+ * session it never falls back to the browser's: signed out, it stays signed
+ * out until somebody signs in to it.
+ */
+const WINDOW_SESSION_KEY = 'sech_lims_window_session';
+
+function windowSession(): string | null {
+  try { return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(WINDOW_SESSION_KEY) : null; } catch { return null; }
+}
+
+/** Whether this window keeps a sign-in of its own. */
+export function hasWindowSession(): boolean { return windowSession() !== null; }
+
+/** From now on this window keeps its own sign-in, starting signed out. */
+export function beginWindowSession() {
+  try { if (windowSession() === null) sessionStorage.setItem(WINDOW_SESSION_KEY, ''); } catch { /* storage unavailable */ }
+}
+
+// A window opened with a handoff code holds its own session from its first
+// request: nothing may be asked under the browser's session before the code
+// has been exchanged.
+if (typeof location !== 'undefined' && /(^#|&)handoff=/.test(location.hash)) beginWindowSession();
+
+export function getToken() {
+  const held = windowSession();
+  if (held !== null) return held || null;
+  return localStorage.getItem('sech_lims_token');
+}
+export function setToken(token: string | null) {
+  if (windowSession() !== null) { try { sessionStorage.setItem(WINDOW_SESSION_KEY, token ?? ''); } catch { /* storage unavailable */ } return; }
+  if (token) localStorage.setItem('sech_lims_token', token); else localStorage.removeItem('sech_lims_token');
+}
 
 /**
  * A call the server refused. The status and the server's own payload travel

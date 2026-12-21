@@ -39,6 +39,23 @@ const windowControls = {
   },
 };
 
+/*
+ * Printing, done by the shell.
+ *
+ * A report used to be printed by opening an empty window, writing the report
+ * into it and calling the browser's print from inside. From the frameless
+ * TransLis window that could end with nothing on the screen at all: the new
+ * window opened wherever the system put it, possibly behind the application
+ * or on another display, and a print that failed said so nowhere. The shell
+ * now opens the report over the application, prints it, and answers with what
+ * happened. The page hands over the finished document; nothing else crosses.
+ */
+const print = (request) => ipcRenderer.invoke('translis:print', {
+  html: String((request && request.html) || ''),
+  title: String((request && request.title) || ''),
+  paper: String((request && request.paper) || ''),
+});
+
 contextBridge.exposeInMainWorld('transLis', {
-  apiBaseUrl, product: 'TransLis', framed: true, window: windowControls,
+  apiBaseUrl, product: 'TransLis', framed: true, window: windowControls, print,
 });

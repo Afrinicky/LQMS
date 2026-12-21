@@ -465,7 +465,7 @@ function readingFrom(record: string[]): { value: string; from: number } | null {
   return strays.length === 1 ? strays[0] : null;
 }
 
-function testCode(universalTestId: string): string {
+export function testCode(universalTestId: string): string {
   const raw = String(universalTestId ?? '').trim();
   // Both ASTM separators: components are ^, repeats are \.
   const parts = raw.split(/[\^\\]/).map(p => p.trim()).filter(Boolean);

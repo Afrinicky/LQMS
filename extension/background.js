@@ -104,7 +104,7 @@ async function sessionAlive(token) {
   }
 }
 
-async function call(path, { method = 'GET', body, auth = true, retried = false } = {}) {
+async function call(path, { method = 'GET', body, auth = true, retried = false, as = 'json' } = {}) {
   const { host, deviceToken, sessionToken } = await settings();
   if (!host) throw Object.assign(new Error('No SECHLIMS address is set. Open the extension options.'), { code: 'no_host' });
 
@@ -142,7 +142,16 @@ async function call(path, { method = 'GET', body, auth = true, retried = false }
   const issued = response.headers.get('x-sechlims-device-issued');
   if (issued) { try { await save({ deviceToken: issued }); } catch { /* next request issues another */ } }
 
-  const payload = await response.json().catch(() => null);
+  let payload = null;
+  if (as === 'text') {
+    // A printed report comes back as a document, not as data, and a refusal
+    // of one may be plain words rather than JSON.
+    const raw = await response.text().catch(() => '');
+    if (response.ok) return { text: raw, pages: Number(response.headers.get('X-Report-Pages')) || null };
+    try { payload = JSON.parse(raw); } catch { payload = raw.trim() ? { error: raw.trim().slice(0, 300) } : null; }
+  } else {
+    payload = await response.json().catch(() => null);
+  }
   if (response.status === 401) {
     /*
      * The person's session, not the browser's enrolment — but a refusal is not
@@ -153,7 +162,7 @@ async function call(path, { method = 'GET', body, auth = true, retried = false }
      * session has ended, and only a straight answer ends it.
      */
     const alive = await sessionAlive(sessionToken);
-    if (alive === true && !retried) return call(path, { method, body, auth, retried: true });
+    if (alive === true && !retried) return call(path, { method, body, auth, retried: true, as });
     if (alive === null) {
       throw Object.assign(new Error(`SECHLIMS could not be reached at ${host}.`), { code: 'unreachable' });
     }
@@ -428,6 +437,45 @@ chrome.permissions.onAdded.addListener(() => { void registerAndReach(); });
 chrome.permissions.onRemoved.addListener(() => { void registerBubble(); });
 
 /* ============================================================================
+   The print window
+   ----------------------------------------------------------------------------
+   Printing happens in a window of the host's own, opened over the browser:
+   the details a report needs are completed there, the report is authorised
+   and commented on, and it is printed. One window at a time. Asked again, the
+   window already open is brought forward with the new request.
+   ========================================================================= */
+const PRINT_WINDOW_KEY = 'printWindow';
+
+async function heldPrintWindow() {
+  try {
+    const { [PRINT_WINDOW_KEY]: held } = await chrome.storage.session.get(PRINT_WINDOW_KEY);
+    if (!held?.windowId) return null;
+    const open = await chrome.windows.get(held.windowId, { populate: true }).catch(() => null);
+    const tab = open?.tabs?.[0];
+    return open && tab ? { windowId: open.id, tabId: tab.id } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Over the browser window the request came from, at a size that holds the form and the page. */
+async function printWindowBounds(sender) {
+  try {
+    const from = sender?.tab?.windowId != null ? await chrome.windows.get(sender.tab.windowId) : null;
+    if (!from || from.width == null || from.height == null) return { width: 1280, height: 860 };
+    const width = Math.max(760, Math.min(1320, from.width - 40));
+    const height = Math.max(560, Math.min(900, from.height - 40));
+    return {
+      width, height,
+      left: Math.round((from.left ?? 0) + Math.max(0, (from.width - width) / 2)),
+      top: Math.round((from.top ?? 0) + Math.max(0, (from.height - height) / 2)),
+    };
+  } catch {
+    return { width: 1280, height: 860 };
+  }
+}
+
+/* ============================================================================
    What the bubble and the popup may ask for
    ========================================================================= */
 const handlers = {
@@ -545,6 +593,50 @@ const handlers = {
 
   async captured(payload) {
     return call('/result-filler/captured', { method: 'POST', body: payload });
+  },
+
+  /** Keep a patient detail typed into the panel with the transmission. */
+  async savePatient(payload) {
+    return call('/result-filler/patient', { method: 'POST', body: payload });
+  },
+
+  /**
+   * Open the print window, signed in as the person signed in here.
+   *
+   * The sign-in travels as a code the host issues for this one opening: good
+   * once and for a minute, and carried after the # of the address so it is
+   * never sent to the host as part of the address or kept in its history.
+   * The window exchanges it for a session of its own. The transmission and
+   * what the form says about the patient and the specimen travel with it, so
+   * the window opens on this result as the form shows it.
+   */
+  async openPrintWindow(payload, sender) {
+    const { host } = await settings();
+    if (!host) throw Object.assign(new Error('No SECHLIMS address is set. Open the extension options.'), { code: 'no_host' });
+    const messageId = Number(payload?.messageId);
+    const linkId = Number(payload?.linkId);
+    const given = {
+      messageId: Number.isInteger(messageId) && messageId > 0 ? messageId : null,
+      linkId: Number.isInteger(linkId) && linkId > 0 ? linkId : null,
+    };
+    if (given.messageId) {
+      given.lis = payload?.lis ?? null;
+      given.specimen = payload?.specimen ?? null;
+      given.confirmedExtremes = Array.isArray(payload?.confirmedExtremes) ? payload.confirmedExtremes : [];
+    }
+    const handoff = await call('/auth/handoff', { method: 'POST', body: { payload: given } });
+    // A new address each time, so a window already open loads the request rather than keeping its page.
+    const url = `${host}/print-window?opened=${Date.now()}#handoff=${encodeURIComponent(handoff.code)}`;
+
+    const held = await heldPrintWindow();
+    if (held) {
+      await chrome.tabs.update(held.tabId, { url, active: true });
+      await chrome.windows.update(held.windowId, { focused: true, drawAttention: true });
+      return { windowId: held.windowId };
+    }
+    const opened = await chrome.windows.create({ url, type: 'popup', focused: true, ...(await printWindowBounds(sender)) });
+    try { await chrome.storage.session.set({ [PRINT_WINDOW_KEY]: { windowId: opened.id } }); } catch { /* opened all the same */ }
+    return { windowId: opened.id };
   },
 
   /*
@@ -687,10 +779,10 @@ const handlers = {
   },
 };
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const handler = handlers[message?.type];
   if (!handler) { sendResponse({ ok: false, error: `Unknown request: ${message?.type}` }); return false; }
-  handler(message.payload || message || {})
+  handler(message.payload || message || {}, sender)
     .then(data => sendResponse({ ok: true, data }))
     .catch(error => sendResponse({
       ok: false,

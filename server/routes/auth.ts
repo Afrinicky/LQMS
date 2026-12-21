@@ -86,6 +86,61 @@ router.post('/change-password', requireAuth, (req, res) => {
 });
 
 /* ============================================================================
+   A session handed to a window the Result Filler opens.
+   ----------------------------------------------------------------------------
+   The filler holds its own sign-in, and the print window it opens is a page
+   of this host in a browser window that shares nothing with the extension.
+   The filler asks for a code, opens the window with it, and the window
+   exchanges the code for a session of its own: once, and within a minute.
+   The code carries what the filler read off the result page, so the window
+   prints what the form says. Codes are held in memory only, so a restart of
+   the host spends every one that is waiting.
+   ========================================================================= */
+const HANDOFF_MS = 60_000;
+const HANDOFF_LIMIT = 200;
+const HANDOFF_PAYLOAD_BYTES = 16_384;
+const handoffs = new Map<string, { userId: number; payload: unknown; expires: number }>();
+
+function sweepHandoffs() {
+  const now = Date.now();
+  for (const [code, entry] of handoffs) if (entry.expires <= now) handoffs.delete(code);
+}
+
+router.post('/handoff', requireAuth, (req, res) => {
+  sweepHandoffs();
+  if (handoffs.size >= HANDOFF_LIMIT) {
+    return res.status(429).json({ error: 'Too many windows are waiting to open. Try again in a minute.' });
+  }
+  const payload = (req.body as { payload?: unknown } | undefined)?.payload ?? null;
+  if (JSON.stringify(payload).length > HANDOFF_PAYLOAD_BYTES) {
+    return res.status(413).json({ error: 'The details sent with the window are too long.' });
+  }
+  const code = crypto.randomBytes(24).toString('hex');
+  handoffs.set(code, { userId: req.user!.id, payload, expires: Date.now() + HANDOFF_MS });
+  res.status(201).json({ code, expiresInSeconds: HANDOFF_MS / 1000 });
+});
+
+router.post('/handoff/redeem', (req, res) => {
+  sweepHandoffs();
+  const code = String((req.body as { code?: unknown } | undefined)?.code ?? '');
+  const entry = handoffs.get(code);
+  // Spent on the first attempt, whether or not it succeeds.
+  handoffs.delete(code);
+  const expired = 'This window was opened with a code that has expired. Open it again from the Result Filler.';
+  if (!entry) return res.status(410).json({ error: expired });
+  const user = getDb().prepare('SELECT id, staff_id FROM users WHERE id = ? AND is_active = 1')
+    .get(entry.userId) as { id: number; staff_id: number | null } | undefined;
+  if (!user) return res.status(410).json({ error: expired });
+  if (user.staff_id && placementIsSpent(getDb(), user.staff_id)) {
+    return res.status(403).json({ error: 'This placement has ended. Ask the personnel office if it is being extended.' });
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  getDb().prepare("INSERT INTO auth_sessions (user_id, token, device_id, ip_address, expires_at) VALUES (?, ?, NULL, ?, datetime('now', '+12 hours'))")
+    .run(user.id, token, req.ip);
+  res.json({ token, payload: entry.payload });
+});
+
+/* ============================================================================
    Forgotten password — the sign-in screen half.
    These three are deliberately unauthenticated: the whole point is that the
    person cannot get in. Everything that makes them safe lives in

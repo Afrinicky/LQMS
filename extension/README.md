@@ -49,6 +49,27 @@ Open a result-entry form. The bubble appears in the corner by itself. It shows
 the form it recognised, the identifier it read, and whether SECHLIMS verified
 it. Press **Populate results**, then review and save the form as usual.
 
+### Printing the report
+
+The printer beside the live transmissions button opens the print window on the
+verified result, signed in as the person signed in to the extension. The patient
+and specimen details the form shows go with it. In the window the details a
+report needs are completed, the report is authorised and commented on, and it is
+printed, each examination on a page of its own. Where the form matches no
+transmission, the window opens on its list of results. The live transmissions
+panel has a printer of its own, which opens the window on the results from the
+analyser chosen there. Both are shown to those who may print reports.
+
+The sign-in is handed to the window as a code that is good once and for a
+minute, carried after the `#` of the address, so no credential is written into
+an address the host receives or keeps.
+
+An age or sex entered in the panel, supplied to a calculation or corrected on
+the patient line, is kept with the result and recorded in the audit trail. The
+calculations are worked out again at once, and on a form already populated the
+calculated boxes the panel filled are rewritten; a box somebody has typed into
+is left alone.
+
 ### Many tabs, one sign-in
 
 A laboratory filters the pending list, opens several patients into several

@@ -285,7 +285,7 @@ export const FEATURES: FeatureDef[] = [
     desc: 'The browser extension that fills result-entry forms from transmissions already received: its form adapters, field mappings, enrolled browsers and fill record.',
     tabs: ['Result Filler'] },
   { key: 'analyser_middleware.reports', module: 'analyser_middleware', label: 'Transmitted result reports',
-    desc: 'Viewing, printing and exporting a transmitted result as a laboratory report, and designing how that report looks.',
+    desc: 'Viewing, printing and exporting a transmitted result as a laboratory report, and designing how that report looks. Full access also authorises and signs reports.',
     tabs: ['Result Reports'] },
 
   // ── Communication — the central hub ─────────────────────────────────────
