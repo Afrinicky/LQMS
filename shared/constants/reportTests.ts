@@ -12,7 +12,7 @@
  * review, not a decision made for it. Every one can be changed or switched off
  * under Result Reports, Tests.
  */
-import { analyteKey, canonicalAnalyte } from './formIntelligence.js';
+import { reportDiscipline, reportParameterKey } from './reportParameters.js';
 
 export interface ReportTest {
   id: number | null;
@@ -60,11 +60,12 @@ export const DEFAULT_REPORT_TESTS: ReportTestDefinition[] = [
     specimen: 'Whole blood (EDTA)',
     method: '',
     members: [
-      'WBC', 'RBC', 'HGB', 'HCT', 'MCV', 'MCH', 'MCHC', 'RDW-CV', 'RDW-SD',
-      'PLT', 'MPV', 'PDW', 'P-LCR', 'PCT',
+      'WBC', 'RBC', 'HGB', 'HCT', 'MCV', 'MCH', 'MCHC', 'RDW-CV', 'RDW-SD', 'MICROR', 'MACROR',
+      'PLT', 'MPV', 'PDW', 'P-LCR', 'P-LCC', 'PCT', 'IPF',
       'NEUT#', 'LYMPH#', 'MONO#', 'EO#', 'BASO#', 'MID#', 'GRAN#',
       'NEUT%', 'LYMPH%', 'MONO%', 'EO%', 'BASO%', 'MID%', 'GRAN%',
       'IG#', 'IG%', 'NRBC#', 'NRBC%',
+      'RET#', 'RET%', 'IRF', 'LFR', 'MFR', 'HFR', 'RET-HE',
     ],
     calculated: [],
     graphs: true,
@@ -109,10 +110,172 @@ export const DEFAULT_REPORT_TESTS: ReportTestDefinition[] = [
     calculated: ['NON HDL CHOLESTEROL', 'CHOLESTEROL HDL RATIO'],
     sortOrder: 50,
   },
+  {
+    testCode: 'BONE',
+    name: 'Bone profile',
+    specimen: 'Serum',
+    method: '',
+    members: ['CALCIUM', 'IONIZED CALCIUM', 'PHOSPHATE', 'MAGNESIUM'],
+    calculated: ['CORRECTED CALCIUM'],
+    sortOrder: 60,
+  },
+  {
+    testCode: 'GLUCOSE',
+    name: 'Blood glucose',
+    specimen: 'Plasma (fluoride oxalate)',
+    method: '',
+    members: ['GLUCOSE'],
+    calculated: [],
+    sortOrder: 70,
+  },
+  {
+    testCode: 'HBA1C',
+    name: 'Glycated haemoglobin (HbA1c)',
+    specimen: 'Whole blood (EDTA)',
+    method: '',
+    members: ['HBA1C'],
+    calculated: [],
+    sortOrder: 75,
+  },
+  {
+    testCode: 'URATE',
+    name: 'Uric acid',
+    specimen: 'Serum',
+    method: '',
+    members: ['URIC ACID'],
+    calculated: [],
+    sortOrder: 80,
+  },
+  {
+    testCode: 'CARDIAC',
+    name: 'Cardiac markers',
+    specimen: 'Serum',
+    method: '',
+    members: ['TROPONIN I', 'TROPONIN T', 'CK', 'CK-MB', 'MYOGLOBIN', 'NT-PROBNP', 'LDH'],
+    calculated: [],
+    sortOrder: 90,
+  },
+  {
+    testCode: 'PANC',
+    name: 'Pancreatic enzymes',
+    specimen: 'Serum',
+    method: '',
+    members: ['AMYLASE', 'LIPASE'],
+    calculated: [],
+    sortOrder: 100,
+  },
+  {
+    testCode: 'INFLAM',
+    name: 'Inflammatory markers',
+    specimen: 'Serum',
+    method: '',
+    members: ['C-REACTIVE PROTEIN', 'HS-CRP', 'PROCALCITONIN', 'RHEUMATOID FACTOR', 'ASO'],
+    calculated: [],
+    sortOrder: 110,
+  },
+  {
+    testCode: 'IRON',
+    name: 'Iron studies',
+    specimen: 'Serum',
+    method: '',
+    members: ['IRON', 'TIBC', 'UIBC', 'TRANSFERRIN', 'FERRITIN'],
+    calculated: ['TRANSFERRIN SATURATION'],
+    sortOrder: 120,
+  },
+  {
+    testCode: 'ESR',
+    name: 'Erythrocyte sedimentation rate',
+    specimen: 'Whole blood (EDTA)',
+    method: '',
+    members: ['ESR'],
+    calculated: [],
+    sortOrder: 130,
+  },
+  {
+    testCode: 'COAG',
+    name: 'Coagulation profile',
+    specimen: 'Plasma (sodium citrate)',
+    method: '',
+    members: ['PROTHROMBIN TIME', 'INR', 'APTT', 'THROMBIN TIME', 'FIBRINOGEN', 'D-DIMER', 'BLEEDING TIME', 'CLOTTING TIME'],
+    calculated: [],
+    sortOrder: 140,
+  },
+  {
+    testCode: 'BGAS',
+    name: 'Blood gases',
+    specimen: 'Whole blood (heparin)',
+    method: '',
+    members: ['PH', 'PCO2', 'PO2', 'BASE EXCESS', 'LACTATE'],
+    calculated: [],
+    sortOrder: 150,
+  },
+  {
+    testCode: 'TFT',
+    name: 'Thyroid function tests',
+    specimen: 'Serum',
+    method: '',
+    members: ['TSH', 'FREE T4', 'FREE T3', 'T4', 'T3'],
+    calculated: [],
+    sortOrder: 160,
+  },
+  {
+    testCode: 'REPRO',
+    name: 'Reproductive hormones',
+    specimen: 'Serum',
+    method: '',
+    members: ['FSH', 'LH', 'PROLACTIN', 'ESTRADIOL', 'PROGESTERONE', 'TESTOSTERONE'],
+    calculated: [],
+    sortOrder: 170,
+  },
+  {
+    testCode: 'HCG',
+    name: 'Beta-hCG',
+    specimen: 'Serum',
+    method: '',
+    members: ['BETA HCG'],
+    calculated: [],
+    sortOrder: 180,
+  },
+  {
+    testCode: 'CORTISOL',
+    name: 'Cortisol',
+    specimen: 'Serum',
+    method: '',
+    members: ['CORTISOL'],
+    calculated: [],
+    sortOrder: 190,
+  },
+  {
+    testCode: 'TUMOUR',
+    name: 'Tumour markers',
+    specimen: 'Serum',
+    method: '',
+    members: ['PSA', 'FREE PSA', 'AFP', 'CEA', 'CA 125', 'CA 15-3', 'CA 19-9'],
+    calculated: [],
+    sortOrder: 200,
+  },
+  {
+    testCode: 'VITAMINS',
+    name: 'Vitamins',
+    specimen: 'Serum',
+    method: '',
+    members: ['VITAMIN B12', 'FOLATE', 'VITAMIN D'],
+    calculated: [],
+    sortOrder: 210,
+  },
 ];
 
-/** What a parameter not in any examination prints under. */
-export const OTHER_EXAMINATIONS = { testCode: 'OTHER', name: 'Other examinations' } as const;
+/** The full blood count as it was first shipped, so a register nobody has changed can take the fuller list. */
+export const FORMER_FBC_MEMBERS = [
+  'WBC', 'RBC', 'HGB', 'HCT', 'MCV', 'MCH', 'MCHC', 'RDW-CV', 'RDW-SD',
+  'PLT', 'MPV', 'PDW', 'P-LCR', 'PCT',
+  'NEUT#', 'LYMPH#', 'MONO#', 'EO#', 'BASO#', 'MID#', 'GRAN#',
+  'NEUT%', 'LYMPH%', 'MONO%', 'EO%', 'BASO%', 'MID%', 'GRAN%',
+  'IG#', 'IG%', 'NRBC#', 'NRBC%',
+];
+
+/** What a page carried before every parameter had a heading of its own. Comments written then are filed under it. */
+export const FORMER_OTHER_CODE = 'OTHER';
 
 /**
  * The patient details a report is not printed without.
@@ -133,23 +296,40 @@ export const PATIENT_DETAIL_LABELS: Record<PatientDetail, string> = {
 
 /** The comparable form of a parameter name, whatever an analyser called it. */
 export function parameterKey(...names: Array<string | null | undefined>): string {
-  for (const name of names) {
-    const text = String(name ?? '').trim();
-    if (!text) continue;
-    const canonical = canonicalAnalyte(text);
-    if (canonical) return analyteKey(canonical);
-  }
-  for (const name of names) {
-    const text = String(name ?? '').trim();
-    if (text) return analyteKey(text);
-  }
-  return '';
+  return reportParameterKey(...names);
 }
 
 export interface TestGroup<T> {
-  /** Null for the parameters no examination claims. */
+  /** Null where the register has no examination for these parameters. */
   test: ReportTest | null;
+  /** The code and the heading the page carries: the examination's, or worked out from the parameters. */
+  testCode: string;
+  name: string;
   items: T[];
+}
+
+export interface GroupOptions<T> {
+  /** The parameter as it is printed, for a heading of its own. */
+  nameOf: (item: T) => string;
+  /** What several parameters nothing here knows are headed: the laboratory section, or the analyser. */
+  heading?: string | null;
+}
+
+const BENCH_NAMES: Record<string, string> = {
+  haematology: 'Haematology', chemistry: 'Clinical chemistry', coagulation: 'Coagulation', immunoassay: 'Immunoassay',
+};
+
+/** A heading for parameters the register has no examination for: their own names, or where they were measured. */
+function headingFor(names: string[], heading: string | null | undefined): string {
+  if (names.length <= 3) return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+  return String(heading ?? '').trim() || 'Laboratory results';
+}
+
+function codeFor(name: string, taken: Set<string>): string {
+  const base = name.toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 14) || 'LAB';
+  let code = base;
+  for (let n = 2; taken.has(code); n += 1) code = `${base}${n}`;
+  return code;
 }
 
 /**
@@ -162,13 +342,15 @@ export interface TestGroup<T> {
  * the electrolytes missing. Each parameter prints once.
  *
  * Within an examination the parameters print in the order its definition
- * lists them. Anything no examination claims is kept, in the order it
- * arrived, under "Other examinations".
+ * lists them. A parameter no definition lists still prints under a heading:
+ * one an analyser sent with a blood count belongs to that count and follows
+ * it, and any other is an examination in its own name.
  */
 export function groupByTest<T>(
   items: T[],
   keyOf: (item: T) => string,
   tests: ReportTest[],
+  options: GroupOptions<T>,
 ): Array<TestGroup<T>> {
   const active = tests.filter(test => test.isActive);
   const definitions = active.map(test => ({
@@ -204,12 +386,39 @@ export function groupByTest<T>(
     .sort((a, b) => a.test.sortOrder - b.test.sortOrder || a.test.name.localeCompare(b.test.name))
     .map(({ test, order, entries }) => ({
       test,
+      testCode: test.testCode,
+      name: test.name,
       items: [...entries]
         .sort((a, b) => (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0) || a.index - b.index)
         .map(entry => entry.item),
     }));
 
-  const left = [...remaining, ...unkeyed].sort((a, b) => a.index - b.index).map(entry => entry.item);
-  if (left.length) groups.push({ test: null, items: left });
+  const left = [...remaining, ...unkeyed].sort((a, b) => a.index - b.index);
+  if (!left.length) return groups;
+
+  // The blood count, by what it holds rather than by its code, which a laboratory may change.
+  const count = groups.find(group => group.items.length >= 5
+    && group.items.filter(item => reportDiscipline(keyOf(item), options.nameOf(item)) === 'haematology').length * 2 > group.items.length);
+  const alone: typeof left = [];
+  for (const entry of left) {
+    const discipline = reportDiscipline(entry.key, options.nameOf(entry.item));
+    if (count && (discipline === 'haematology' || discipline === null)) count.items.push(entry.item);
+    else alone.push(entry);
+  }
+  if (alone.length) {
+    const codes = new Set(tests.map(test => test.testCode));
+    // Parameters of one bench print together under its name, as they do when an examination is switched off.
+    const benches = new Map<string, typeof left>();
+    for (const entry of alone) {
+      const bench = reportDiscipline(entry.key, options.nameOf(entry.item)) ?? '';
+      benches.set(bench, [...(benches.get(bench) ?? []), entry]);
+    }
+    for (const [bench, entries] of benches) {
+      const name = headingFor(entries.map(entry => options.nameOf(entry.item)), BENCH_NAMES[bench] ?? options.heading);
+      const code = codeFor(name, codes);
+      codes.add(code);
+      groups.push({ test: null, testCode: code, name, items: entries.map(entry => entry.item) });
+    }
+  }
   return groups;
 }

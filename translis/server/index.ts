@@ -41,6 +41,7 @@ import { ensureDataDirs, getDb } from '../../server/db/database.js';
 import { installModelRegistry } from '../../server/services/instrumentModels.js';
 import { installExtremeLimits, installIdentityRules, installReportingPrecision } from '../../server/services/identityRules.js';
 import { installFormulaStore } from '../../server/services/clinicalFormulaStore.js';
+import { seedShippedIntervals } from '../../server/services/resultFiller/referenceRanges.js';
 import { SignatureRequiredError } from '../../server/services/signatureService.js';
 
 import { PRODUCT, PRODUCT_LONG } from './brand.js';
@@ -112,6 +113,13 @@ export function createTransLisServer() {
   // Graph pictures an analyser had not yet written when its result arrived.
   startGraphCollector(getDb);
   installFormulaStore(getDb);
+  // The reference intervals a report starts with, as in SECHLIMS.
+  try {
+    const seeded = seedShippedIntervals(getDb(), null);
+    if (seeded.added) console.log(`[boot] ${seeded.added} reference interval(s) loaded; review them before releasing a report on them`);
+  } catch (error) {
+    console.warn('[boot] reference intervals were not loaded', (error as Error).message);
+  }
 
   const app = express();
   app.use(cors({ origin: true, credentials: true }));

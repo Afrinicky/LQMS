@@ -1,16 +1,19 @@
 /**
  * The ranges a printed result is read against.
  *
- * A reference range is a clinical decision this laboratory owns, so nothing
- * here invents one: a parameter with no range on file prints a dash. What this
- * file provides is somewhere to keep them, and a starting point taken from the
- * ranges the laboratory's OWN result-entry forms already display — which is the
- * only honest source for a starting point, and still has to be reviewed before
- * anybody relies on it.
+ * A reference range is a clinical decision this laboratory owns: a parameter
+ * with no range on file prints a dash. What this file provides is somewhere to
+ * keep them, and two starting points: published intervals, each marked with
+ * its source, and the ranges the laboratory's own result-entry forms display.
+ * Both have to be reviewed before anybody relies on them.
  */
 import { ageToDays, type RangeSex } from '../../../shared/constants/labReport.js';
-import { REFERENCE_INTERVALS } from '../../../shared/constants/referenceIntervals.js';
-import { analyteKey, canonicalAnalyte } from '../../../shared/constants/formIntelligence.js';
+import {
+  FIRST_SET_PARAMETERS, INTERVAL_SET, REFERENCE_INTERVALS, type IntervalSeed,
+} from '../../../shared/constants/referenceIntervals.js';
+import { reportParameterKey, reportParameterName } from '../../../shared/constants/reportParameters.js';
+import { analyteConversion } from '../../../shared/constants/analyteConversion.js';
+import { conversionFactor, sameUnit } from '../../../shared/constants/units.js';
 
 type DB = any;
 
@@ -23,7 +26,7 @@ type DB = any;
  * with.
  */
 export function rangeKey(analyte: unknown): string {
-  return analyteKey(canonicalAnalyte(analyte) ?? analyte);
+  return reportParameterKey(analyte);
 }
 
 export interface RangeSeed {
@@ -116,7 +119,7 @@ export const FORM_RANGE_SOURCE = 'LHIMS result-entry forms';
 /**
  * Put the starting point on the record.
  *
- * Nothing already set for a parameter is touched: a laboratory that has decided
+ * Nothing already on file for a parameter is touched: a laboratory that has decided
  * its own haemoglobin range keeps it, and loading the rest costs it nothing.
  */
 export function seedFormRanges(db: DB, userId: number | null): { added: number; kept: number } {
@@ -133,8 +136,9 @@ export function seedFormRanges(db: DB, userId: number | null): { added: number; 
    * already taken and drop the other six.
    */
   const decided = new Set<string>(
-    (db.prepare('SELECT DISTINCT analyte FROM rf_reference_ranges').all() as Array<{ analyte: string }>)
-      .map(row => rangeKey(row.analyte)),
+    // The shipped ranges count too: the forms carry one haemoglobin for everybody, and the shipped ones are by age and sex.
+    (db.prepare('SELECT DISTINCT analyte FROM rf_reference_ranges WHERE superseded_at IS NULL')
+      .all() as Array<{ analyte: string }>).map(row => rangeKey(row.analyte)),
   );
 
   let added = 0;
@@ -161,82 +165,127 @@ export function seedFormRanges(db: DB, userId: number | null): { added: number; 
 /* ============================================================================
    The intervals this system ships with
    ----------------------------------------------------------------------------
-   Loaded once, automatically, so a report has ranges the first time it is
-   printed rather than after somebody finds the screen that fills them in.
+   Loaded automatically, so a report has ranges the first time it is printed
+   rather than after somebody finds the screen that fills them in.
 
-   Two rules keep that safe to do without asking.
+   Decided one parameter at a time, because its bands belong together: a
+   parameter with some bands from one source and some from another would leave
+   gaps and overlaps between them.
 
-   A row is written only where the laboratory has NOTHING for that exact
-   population — same parameter, same sex, same age band. Anything the
-   laboratory has set or edited is left exactly as it is, including a range it
-   deliberately widened or a band it invented.
-
-   And it is idempotent. Every shipped row is recognisable by its source, so a
-   second run adds nothing and a row the laboratory DELETED stays deleted —
-   quietly restoring a range somebody removed on purpose would be worse than
-   never shipping one.
+   A parameter the laboratory has set or edited any range of is left exactly as
+   it is, and one whose ranges it removed stays without them. A parameter still
+   carrying only what was shipped takes the intervals of the current set.
    ========================================================================= */
 
-/** The mark every shipped row carries, so a later run can recognise its own work. */
+/** The mark every shipped row carries until the laboratory changes it. */
 export const SHIPPED_MARK = 'Shipped default';
+export const LABORATORY_MARK = 'Set by the laboratory';
 
-/** What a row is identified by: this parameter, for this population. */
-function populationKey(analyteKeyValue: string, sex: string, min: number | null, max: number | null): string {
-  return [analyteKeyValue, sex || 'any', min ?? '', max ?? ''].join('|');
-}
-
-/**
- * Load the shipped intervals.
- *
- * Returns what it did, so a boot log can say it in one line and a screen can
- * report it to somebody who pressed a button.
- */
 export function seedShippedIntervals(db: DB, userId: number | null = null): { added: number; kept: number } {
-  let added = 0;
-  let kept = 0;
-
-  /*
-   * Everything already on the register, by population — asked once, before a
-   * single row is written. Asked per row instead, the first band of a
-   * parameter would look like a decision already taken and the rest of its
-   * bands would be skipped.
-   */
-  const existing = new Set<string>();
-  let seededBefore = false;
+  let held: Array<{ analyte: string; source: string | null; updated_at: string | null }>;
+  let offered: Map<string, number>;
   try {
-    for (const row of db.prepare('SELECT analyte_key, sex, age_min_days, age_max_days, source FROM rf_reference_ranges')
-      .all() as any[]) {
-      existing.add(populationKey(String(row.analyte_key), String(row.sex ?? 'any'),
-        row.age_min_days ?? null, row.age_max_days ?? null));
-      if (String(row.source ?? '') === SHIPPED_MARK) seededBefore = true;
-    }
+    held = db.prepare('SELECT analyte, source, updated_at FROM rf_reference_ranges WHERE superseded_at IS NULL').all() as any[];
+    offered = new Map((db.prepare('SELECT analyte_key, set_no FROM rf_reference_range_sets').all() as any[])
+      .map(row => [String(row.analyte_key), Number(row.set_no)]));
   } catch {
-    // No table yet: a database being created. The caller will try again on the
-    // next boot, by which point the schema exists.
+    // No table yet: a database being created. The caller tries again on the next start.
     return { added: 0, kept: 0 };
   }
 
-  // Already done. A row the laboratory has since deleted stays deleted.
-  if (seededBefore) return { added: 0, kept: existing.size };
+  const untouched = (row: { source: string | null; updated_at: string | null }) => row.source === SHIPPED_MARK && !row.updated_at;
+  const present = new Set(held.map(row => rangeKey(row.analyte)));
+  const decided = new Set(held.filter(row => !untouched(row)).map(row => rangeKey(row.analyte)));
+  // A register from before the sets were counted held the first one if it holds any of it.
+  if (!offered.size && held.some(row => row.source === SHIPPED_MARK)) {
+    for (const name of FIRST_SET_PARAMETERS) offered.set(rangeKey(name), 1);
+  }
+
+  const seeds = new Map<string, IntervalSeed[]>();
+  for (const seed of REFERENCE_INTERVALS) {
+    const key = rangeKey(seed.analyte);
+    seeds.set(key, [...(seeds.get(key) ?? []), seed]);
+  }
+  const due = [...seeds].filter(([key]) => (offered.get(key) ?? 0) < INTERVAL_SET);
+  if (!due.length) return { added: 0, kept: 0 };
 
   const insert = db.prepare(`INSERT INTO rf_reference_ranges
-      (analyte, analyte_key, sex, age_min_days, age_max_days, age_label, low, high, unit, source, note, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-
-  const apply = db.transaction(() => {
-    for (const seed of REFERENCE_INTERVALS) {
-      const key = rangeKey(seed.analyte);
-      const min = seed.fromDays ?? null;
-      const max = seed.toDays ?? null;
-      if (existing.has(populationKey(key, seed.sex ?? 'any', min, max))) { kept++; continue; }
-      insert.run(
-        seed.analyte, key, seed.sex ?? 'any', min, max, seed.ageLabel ?? null,
-        seed.low ?? null, seed.high ?? null, seed.unit ?? null,
-        SHIPPED_MARK, seed.note ? `${seed.source} — ${seed.note}` : seed.source, userId,
-      );
-      added++;
+      (analyte, analyte_key, sex, age_min_days, age_max_days, age_label, low, high, text_value, unit, source, note, profile_key, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const offer = db.prepare('INSERT OR REPLACE INTO rf_reference_range_sets (analyte_key, set_no) VALUES (?, ?)');
+  const drop = db.prepare('UPDATE rf_reference_ranges SET superseded_at = CURRENT_TIMESTAMP WHERE id = ?');
+  let added = 0;
+  let kept = 0;
+  db.transaction(() => {
+    const former = (db.prepare('SELECT id, analyte, source, updated_at FROM rf_reference_ranges WHERE superseded_at IS NULL').all() as any[]).filter(untouched);
+    for (const [key, intervals] of due) {
+      offer.run(key, INTERVAL_SET);
+      const removed = offered.has(key) && !present.has(key);
+      if (decided.has(key) || removed) { kept++; continue; }
+      for (const row of former) if (rangeKey(row.analyte) === key) drop.run(row.id);
+      for (const seed of intervals) {
+        for (const analyser of seed.analysers ?? [null]) {
+          insert.run(seed.analyte, key, seed.sex ?? 'any', seed.fromDays ?? null, seed.toDays ?? null, seed.ageLabel ?? null,
+            seed.low ?? null, seed.high ?? null, seed.textValue ?? null, seed.unit ?? null,
+            SHIPPED_MARK, seed.note ? `${seed.source}. ${seed.note}` : seed.source, analyser, userId);
+          added++;
+        }
+      }
     }
-  });
-  apply();
+  })();
   return { added, kept };
+}
+
+/* ============================================================================
+   Reading a result against a range in another unit
+   ----------------------------------------------------------------------------
+   An analyser reports haemoglobin in g/L or in g/dL as it is set, and a range
+   is on file in one of them. Compared as bare numbers, every result in the
+   other is grossly abnormal.
+   ========================================================================= */
+
+/** Molar masses the conversion table does not carry, for the parameters only a report reads. */
+const HORMONE_MASS: Record<string, number> = {
+  T4: 776.87, 'FREE T4': 776.87, T3: 650.97, 'FREE T3': 650.97, TESTOSTERONE: 288.42, ESTRADIOL: 272.38,
+  PROGESTERONE: 314.46, 'VITAMIN B12': 1355.37, FOLATE: 441.40, 'VITAMIN D': 400.64,
+};
+/** Units met on immunoassay and coagulation reports: [what they measure, how many of the base]. */
+const MORE_UNITS: Record<string, [string, number]> = {
+  'u/l': ['activity', 1], 'iu/l': ['activity', 1], 'miu/ml': ['activity', 1], 'mu/ml': ['activity', 1],
+  'mu/l': ['activity', 1e-3], 'miu/l': ['activity', 1e-3], 'uiu/ml': ['activity', 1e-3], 'uu/ml': ['activity', 1e-3],
+  'ku/l': ['activity', 1e3], 'kiu/l': ['activity', 1e3], 'u/ml': ['activity', 1e3], 'iu/ml': ['activity', 1e3],
+  'g/l': ['mass', 1], 'g/dl': ['mass', 10], 'mg/dl': ['mass', 1e-2], 'mg/l': ['mass', 1e-3], 'ug/ml': ['mass', 1e-3],
+  'ug/dl': ['mass', 1e-5], 'ug/l': ['mass', 1e-6], 'ng/ml': ['mass', 1e-6], 'ng/dl': ['mass', 1e-8], 'ng/l': ['mass', 1e-9], 'pg/ml': ['mass', 1e-9],
+  'mmol/l': ['moles', 1], 'umol/l': ['moles', 1e-3], 'nmol/l': ['moles', 1e-6], 'pmol/l': ['moles', 1e-9],
+  's': ['time', 1], 'sec': ['time', 1], 'secs': ['time', 1], 'seconds': ['time', 1], 'min': ['time', 60],
+  'mm/h': ['rate', 1], 'mm/hr': ['rate', 1], 'mm/1h': ['rate', 1], 'mm/1hr': ['rate', 1], 'mm': ['rate', 1],
+  '%': ['share', 1], '/100wbc': ['share', 1], '/100wbcs': ['share', 1],
+  'mmhg': ['pressure', 1], 'kpa': ['pressure', 7.50062],
+};
+const plain = (unit: unknown) => String(unit ?? '').replace(/[µμ]/g, 'u').replace(/mcg/gi, 'ug').replace(/\s+/g, '').toLowerCase();
+
+/** What a limit is multiplied by to be read in the result's unit. Null where no arithmetic joins the two. */
+export function rangeFactor(analyte: unknown, from: unknown, to: unknown): number | null {
+  if (sameUnit(from, to)) return 1;
+  const known = analyteConversion(analyte, from, to)?.factor ?? conversionFactor(from, to);
+  if (known) return known;
+  const a = MORE_UNITS[plain(from)];
+  const b = MORE_UNITS[plain(to)];
+  if (!a || !b) return null;
+  if (a[0] === b[0]) return a[1] / b[1];
+  const mass = HORMONE_MASS[String(reportParameterName(analyte) ?? '')];
+  if (!mass) return null;
+  // Mass is counted in g/L and moles in mmol/L.
+  if (a[0] === 'mass' && b[0] === 'moles') return (a[1] * 1000 / mass) / b[1];
+  if (a[0] === 'moles' && b[0] === 'mass') return (a[1] * mass / 1000) / b[1];
+  return null;
+}
+
+/** A limit in the result's unit, to as many figures as it was given in. */
+export function scaledLimit(limit: string | null, factor: number): string | null {
+  if (limit === null || Math.abs(factor - 1) < 1e-9) return limit;
+  const value = Number(limit);
+  if (!Number.isFinite(value)) return limit;
+  const figures = Math.max(2, limit.replace(/^[-+]?0*\.?0*/, '').replace(/\D/g, '').length);
+  return String(Number((value * factor).toPrecision(figures)));
 }

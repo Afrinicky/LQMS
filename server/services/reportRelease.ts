@@ -51,6 +51,13 @@ export interface SignedPage {
   specimen: Partial<SpecimenDetails> | null;
   requestedBy: string | null;
   confirmedExtremes: string[];
+  /**
+   * The examinations as they were signed: every value, unit, reference range,
+   * flag and message. A range or an examination changed afterwards changes the
+   * reports that follow and never this one. Absent on an authorisation made
+   * before it was kept.
+   */
+  sections?: unknown[] | null;
 }
 
 export interface ReportComment {
@@ -206,6 +213,7 @@ export function signedPage(db: DB, messageId: number): SignedPage | null {
       specimen: held?.specimen && typeof held.specimen === 'object' ? held.specimen : null,
       requestedBy: typeof held?.requestedBy === 'string' ? held.requestedBy : null,
       confirmedExtremes: Array.isArray(held?.confirmedExtremes) ? held.confirmedExtremes.map(String) : [],
+      sections: Array.isArray(held?.sections) && held.sections.length ? held.sections : null,
     };
   } catch { return null; }
 }

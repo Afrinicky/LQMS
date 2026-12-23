@@ -37,18 +37,18 @@
  * one, and every machine already has a PDF printer.
  */
 import {
-  DEFAULT_TEMPLATE, REPORT_COLUMN_LABELS, TEXT_FONTS, ageInDays, flagMeaning, fontStack, normaliseLayout,
-  normaliseTextStyles, outsideRange, pickRange, textDefaults,
+  DEFAULT_COLUMN_ALIGNMENT, DEFAULT_TEMPLATE, REPORT_COLUMNS, REPORT_COLUMN_LABELS, TEXT_FONTS, ageInDays, ageToDays, flagMeaning,
+  fontStack, normaliseLayout, normaliseTextStyles, outsideRange, pageMargins, pickRange, spacingDefault, textDefaults,
   type LayoutPart, type ReferenceRange, type ReportColumn, type ReportTemplate, type TextPart,
 } from '../../shared/constants/labReport.js';
 import {
-  OTHER_EXAMINATIONS, PATIENT_DETAIL_LABELS, groupByTest, parameterKey,
+  FORMER_OTHER_CODE, PATIENT_DETAIL_LABELS, groupByTest, parameterKey,
   type PatientDetail, type ReportTest,
 } from '../../shared/constants/reportTests.js';
 import type { DemographicInput, PatientContext, SpecimenDetails } from '../../shared/constants/patientContext.js';
 import { calculate, type CalculationOutcome } from '../../shared/constants/calculationEngine.js';
 import { analyteKey } from '../../shared/constants/formIntelligence.js';
-import { rangeKey } from './resultFiller/referenceRanges.js';
+import { SHIPPED_MARK, rangeFactor, rangeKey, scaledLimit } from './resultFiller/referenceRanges.js';
 import { demographicsOf, type Demographics } from './resultFiller/demographics.js';
 import { readingsOf } from './resultFiller/pending.js';
 import { splitReferenceRange } from './instrumentBridge/protocols.js';
@@ -56,8 +56,8 @@ import { allFormulas } from './clinicalFormulaStore.js';
 import { loadTests } from './reportTests.js';
 import { keptDetails, manualFrom, missingDetails, patientFrom, type KeptDetails } from './reportPatients.js';
 import {
-  KNOWN_GRAPHICS, MESSAGE_GROUP_LABELS, messageGroup, messageText, messageWasRaised,
-  readingKindFor, readingKindOverrides, readingKindSet, type MessageGroup,
+  KNOWN_GRAPHICS, MESSAGE_GROUP_LABELS, messageGroup, messageText, messageWasRaised, namesPicture,
+  readingKind, readingKindOverrides, readingKindSet, type MessageGroup,
 } from '../../shared/constants/analyserFlags.js';
 import { graphPictures, graphsFor } from './instrumentBridge/graphics.js';
 import { currentRelease, reportComments, signedPage, type ReportComment, type ReportRelease } from './reportRelease.js';
@@ -117,6 +117,15 @@ export type DetailSource = 'manual' | 'page' | 'analyser' | null;
 /** Where a detail of the patient came from: as for the request, or worked out from another. */
 export type PatientSource = 'manual' | 'page' | 'analyser' | 'derived';
 
+function statedRange(range: ReferenceRange): string {
+  if (range.low != null && range.high != null) return `${range.low} – ${range.high}`;
+  return range.low != null ? `≥ ${range.low}` : range.high != null ? `≤ ${range.high}` : '';
+}
+
+/** What a value is read against: the range that fits the patient, and which side of it the value falls. */
+type Judge = (names: string[], value: string, unit: string | null, sent: string | null) =>
+  Omit<ReportParameter, 'code' | 'analyte' | 'value' | 'unit' | 'analyserFlag'>;
+
 /** One examination, as one page. */
 export interface ReportSection {
   testCode: string;
@@ -128,11 +137,8 @@ export interface ReportSection {
   equations: Array<{ name: string; source: string }>;
   /** Calculated parameters chosen for this examination that could not be worked out, and why. */
   withheld: Array<{ name: string; reason: string }>;
-  /** The page of parameters no examination claims. */
-  other: boolean;
-  /** Where one examination needs more than one page: which part this is. */
-  part: number;
-  parts: number;
+  /** Whether the heading comes from the Tests register. Where it does not, it was worked out from the parameters. */
+  registered: boolean;
   /** Whether this examination prints the analyser's graphs, as set under Tests. */
   graphs: boolean;
   /** The examination's interpretation, as set under Tests. */
@@ -242,11 +248,15 @@ const ROW_SQL = `SELECT m.id, m.sample_id, m.lot_number, m.kind, m.received_at, 
  * module's own reference intervals are used, so a laboratory that recorded them
  * there years ago does not type them twice.
  *
+ * For a report authorised before its ranges were kept with the authorisation,
+ * the ranges as they stood on that day: none added since, and those a later set
+ * of shipped intervals has replaced.
+ *
  * Loaded once per report rather than per parameter, and narrowed to this
  * patient afterwards — an adult male haemoglobin range read against a newborn
  * is a wrong range printed with authority.
  */
-function rangeIndex(db: DB): Map<string, ReferenceRange[]> {
+function rangeIndex(db: DB, signedAt: string | null = null): Map<string, ReferenceRange[]> {
   const index = new Map<string, ReferenceRange[]>();
   const add = (key: string, range: ReferenceRange) => {
     if (!key) return;
@@ -256,7 +266,10 @@ function rangeIndex(db: DB): Map<string, ReferenceRange[]> {
   };
 
   try {
-    const rows = db.prepare(`SELECT * FROM rf_reference_ranges WHERE is_active = 1 ORDER BY id`).all() as any[];
+    const rows = (signedAt
+      ? db.prepare(`SELECT * FROM rf_reference_ranges WHERE is_active = 1 AND datetime(created_at) <= datetime(?)
+          AND (superseded_at IS NULL OR datetime(superseded_at) > datetime(?)) ORDER BY id`).all(signedAt, signedAt)
+      : db.prepare('SELECT * FROM rf_reference_ranges WHERE is_active = 1 AND superseded_at IS NULL ORDER BY id').all()) as any[];
     for (const row of rows) {
       // Keyed from the name at read time rather than from the stored column,
       // so a register written before the key was corrected still answers.
@@ -273,6 +286,8 @@ function rangeIndex(db: DB): Map<string, ReferenceRange[]> {
         unit: row.unit ?? null,
         source: row.source ?? null,
         note: row.note ?? null,
+        analyser: row.profile_key || null,
+        shipped: row.source === SHIPPED_MARK && !row.updated_at,
       });
     }
   } catch { /* a database without the table falls through to the register below */ }
@@ -282,14 +297,20 @@ function rangeIndex(db: DB): Map<string, ReferenceRange[]> {
         FROM reference_interval_records WHERE status = 'active' ORDER BY id`).all() as any[];
     for (const row of rows) {
       const key = rangeKey(row.analyte);
-      // Only where the report's own register says nothing about this parameter.
-      if (!key || index.has(key)) continue;
+      /*
+       * Only where the report's own register says nothing the laboratory set
+       * for this parameter: an interval it recorded under Verification &
+       * Validation stands before one that came with the system.
+       */
+      if (!key || index.get(key)?.some(range => !range.shipped && range.id !== undefined)) continue;
       const population = String(row.population ?? '').trim().toLowerCase();
+      // An interval recorded for adults is not read against a child.
+      const adults = /\badults?\b/.test(population) && !/child|paediatric|pediatric|infant|neonat/.test(population);
       add(key, {
         analyte: String(row.analyte),
         sex: population.includes('male') && !population.includes('female') ? 'male'
           : population.includes('female') ? 'female' : 'any',
-        ageMinDays: null,
+        ageMinDays: adults ? ageToDays(18, 'years') : null,
         ageMaxDays: null,
         ageLabel: row.population ?? null,
         low: row.lower_limit == null ? null : String(row.lower_limit),
@@ -418,9 +439,6 @@ export interface CollectOptions {
   tests?: ReportTest[];
 }
 
-/** Most rows one page carries before an examination continues on another. */
-const ROWS_PER_PAGE = 34;
-
 export function collectReport(db: DB, id: number, given: CollectOptions = {}): ReportData | null {
   const row = db.prepare(`${ROW_SQL} WHERE m.id = ?`).get(id) as any;
   if (!row) return null;
@@ -451,7 +469,8 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
    */
   const first = (...candidates: Array<[unknown, DetailSource]>): [string | null, DetailSource] => {
     for (const [value, source] of candidates) {
-      const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+      // An analyser fills a detail it does not have with its own separators, "^^^", which is no ward and no doctor.
+      const text = String(value ?? '').replace(/\^+/g, ' ').replace(/\s+/g, ' ').trim();
       if (text) return [text, source];
     }
     return [null, null];
@@ -475,7 +494,8 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
   const manual = manualFrom(kept, options.manual ?? null);
   const merged = patientFrom({ analyser: demographics, lis: options.lis ?? null, manual, specimenDate });
 
-  const index = rangeIndex(db);
+  // Authorised before its examinations were kept with it: read against the ranges of that day.
+  const index = rangeIndex(db, signed && !signed.sections ? currentRelease(db, Number(row.id))?.signedAt ?? null : null);
   const forRanges = { sex: merged.sex, ageDays: ageDaysOf(merged, specimenDate) };
 
   /*
@@ -494,13 +514,23 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
   const graphics: ReportData['graphics'] = [];
   const measurements: typeof readings = [];
   for (const reading of readings) {
-    const kind = readingKindFor(kindsSet, reading.code, reading.analyte);
+    // A reading whose value names a picture file is a graph, whatever the analyser calls the channel.
+    const kind = readingKindSet(kindsSet, reading.code)
+      ?? (namesPicture(reading.value) ? 'graphic' : readingKind(reading.code, reading.analyte));
     if (kind === 'message') {
       // Only what the analyser actually suspected. The XN transmits its whole
       // panel every run with a zero against everything it did not.
-      if (messageWasRaised(reading.value)) {
+      if (messageWasRaised(reading.value, reading.flag, reading.code, reading.analyte)) {
         const group = messageGroup(reading.code, reading.analyte);
-        findings.push({ group, label: MESSAGE_GROUP_LABELS[group], text: messageText(reading.code, reading.analyte) });
+        /*
+         * A quantity the laboratory prints among the messages keeps its value:
+         * the name on its own would read as something the analyser found.
+         */
+        const quantity = readingKind(reading.code, reading.analyte) === 'measurement' && String(reading.value ?? '').trim()
+          ? ` ${String(reading.value).trim()}${reading.unit ? ` ${reading.unit}` : ''}` : '';
+        findings.push({
+          group, label: MESSAGE_GROUP_LABELS[group], text: `${messageText(reading.code, reading.analyte)}${quantity}`,
+        });
       }
       continue;
     }
@@ -518,7 +548,7 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
   }
 
   /** Read a value against the range that fits this patient. */
-  const judge = (names: string[], value: string, sentRangeText: string | null) => {
+  const judge: Judge = (names, value, unit, sentRangeText) => {
     // Looked up by the analyser's own mnemonic, by this system's name for it,
     // and by what the dictionary calls it — so a range set once under HGB is
     // found for a result that arrived as Haemoglobin.
@@ -527,7 +557,20 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
       candidates = index.get(rangeKey(name)) ?? [];
       if (candidates.length) break;
     }
-    const reference = pickRange(candidates, forRanges);
+    /*
+     * A parameter reported in two units that no arithmetic joins, as HbA1c is
+     * in % and in mmol/mol, has a range for each. The one in the result's own
+     * unit is preferred.
+     */
+    const factorOf = (range: ReferenceRange): number | null => {
+      if (!range.unit) return 1;
+      // A result sent without a unit is taken to be in the unit the laboratory set its own range in.
+      if (!String(unit ?? '').trim()) return range.shipped ? null : 1;
+      return rangeFactor(names.find(name => name) ?? range.analyte, range.unit, unit);
+    };
+    const reference = pickRange(candidates.filter(range => factorOf(range) !== null), forRanges, row.profile_key ?? null)
+      ?? pickRange(candidates, forRanges, row.profile_key ?? null);
+    const factor = reference ? factorOf(reference) : null;
 
     /*
      * Which range this result is read against, and why.
@@ -545,9 +588,16 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
     const sentRange = (sent.low !== null || sent.high !== null) ? sent : null;
     const ageKnown = forRanges.ageDays != null;
     const useSent = sentRange !== null && (ageKnown ? reference === null : true);
-    const low = useSent ? sentRange.low : (reference?.low ?? null);
-    const high = useSent ? sentRange.high : (reference?.high ?? null);
+    const low = useSent ? sentRange.low : reference && factor !== null ? scaledLimit(reference.low, factor) : null;
+    const high = useSent ? sentRange.high : reference && factor !== null ? scaledLimit(reference.high, factor) : null;
     const outside = outsideRange(value, low, high);
+    /*
+     * A range in a unit the result cannot be read in is shown with its unit
+     * and the result is not judged against it.
+     */
+    const stated = !reference || useSent ? null
+      : reference.textValue ? [reference.textValue, factor === null || factor !== 1 ? reference.unit : null].filter(Boolean).join(' ')
+        : factor === null ? [statedRange(reference), reference.unit && writtenUnit(reference.unit)].filter(Boolean).join(' ') : null;
     return {
       /*
        * H or L against the range on this page, and nothing where there is no
@@ -557,7 +607,7 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
       flag: outside === 'high' ? 'H' : outside === 'low' ? 'L' : (low || high ? 'N' : null),
       referenceLow: low,
       referenceHigh: high,
-      referenceText: useSent ? null : (reference?.textValue ?? null),
+      referenceText: stated,
       /*
        * Who the range belongs to. A range taken from the analyser is marked as
        * such, because a reader comparing this report with another one from the
@@ -579,7 +629,7 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
     value: reading.value,
     unit: reading.unit,
     analyserFlag: reading.flag,
-    ...judge([reading.analyte, reading.code], reading.value, reading.referenceRange ?? null),
+    ...judge([reading.analyte, reading.code], reading.value, reading.unit, reading.referenceRange ?? null),
   }));
 
   /*
@@ -608,7 +658,8 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
     } catch { outcome = { results: [], pending: [] }; }
   }
 
-  const sections = sectionsOf(parameters, outcome, options.tests ?? loadTests(db), judge);
+  const analyserName = row.instrument_name ?? row.equipment_name ?? row.link_name ?? null;
+  const sections = sectionsOf(parameters, outcome, options.tests ?? loadTests(db), judge, row.section_name ?? analyserName);
 
   /*
    * The graphs. A local analyser's graphs are kept where its link keeps them;
@@ -638,9 +689,18 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
     return at < 0 ? KNOWN_GRAPHICS.length : at;
   };
   const allGraphs = [...channels.values()].sort((a, b) => rank(a.code) - rank(b.code));
-  if (graphsKept) placeGraphs(sections, allGraphs);
   const spoken = interpretiveMessages(demographics, row.raw_message);
-  placeMessages(sections, findings, spoken);
+  if (signed?.sections) {
+    // As signed, with the pictures that have arrived for the frames it was signed with.
+    const picture = new Map(allGraphs.map(graph => [channelKey(graph.code), graph.image]));
+    sections.splice(0, sections.length, ...(signed.sections as ReportSection[]).map(section => ({
+      ...section,
+      frames: section.frames.map(frame => ({ ...frame, image: picture.get(channelKey(frame.code)) ?? null })),
+    })));
+  } else {
+    if (graphsKept) placeGraphs(sections, allGraphs);
+    placeMessages(sections, findings, spoken);
+  }
 
   let deliveries: ReportData['deliveries'] = [];
   if (row.mw_id) {
@@ -691,7 +751,7 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
     },
     kept,
     specimen,
-    parameters,
+    parameters: signed?.sections ? sections.flatMap(section => section.rows.filter(item => !item.calculated)) : parameters,
     calculated: outcome.results.map(result => ({
       analyte: result.analyte, value: result.value, unit: result.unit, formulaKey: result.formulaKey,
     })),
@@ -700,10 +760,27 @@ export function collectReport(db: DB, id: number, given: CollectOptions = {}): R
     findings,
     graphics: allGraphs,
     graphsKept,
-    comments: reportComments(db, Number(row.id)),
+    comments: commentsOn(sections, reportComments(db, Number(row.id))),
     release: currentRelease(db, Number(row.id)),
     link: null,
   };
+}
+
+/**
+ * The comments by examination. One written under "Other examinations", a
+ * heading reports no longer carry, prints with the last examination that has
+ * none of its own, so nothing written on a report is lost from it.
+ */
+function commentsOn(sections: ReportSection[], comments: Record<string, ReportComment>): Record<string, ReportComment> {
+  const former = comments[FORMER_OTHER_CODE];
+  if (!former || sections.some(section => section.testCode === FORMER_OTHER_CODE)) return comments;
+  const home = [...sections].reverse().find(section => !comments[section.testCode]);
+  return home ? { ...comments, [home.testCode]: { ...former, testCode: home.testCode } } : comments;
+}
+
+/** The examinations of a report as an authorisation keeps them: everything printed but the pictures, which are kept with the result. */
+export function signedSections(report: ReportData): ReportSection[] {
+  return report.sections.map(section => ({ ...section, frames: section.frames.map(frame => ({ ...frame, image: null })) }));
 }
 
 /*
@@ -726,13 +803,12 @@ const DEFAULT_ANCHORS = ['WBC', 'RBC', 'HGB', 'PLT'];
 
 /** The first page of the examination that holds one of these parameters, among those allowed. */
 function pageFor(sections: ReportSection[], anchors: string[], allowed: (section: ReportSection) => boolean): ReportSection | null {
-  const eligible = sections.filter(section => section.part === 1 && allowed(section));
+  const eligible = sections.filter(allowed);
   if (!eligible.length) return null;
   for (const anchor of anchors) {
     const key = parameterKey(anchor);
     if (!key) continue;
-    const holder = eligible.find(section => sections.some(other => other.testCode === section.testCode
-      && other.rows.some(row => parameterKey(row.analyte, row.code) === key)));
+    const holder = eligible.find(section => section.rows.some(row => parameterKey(row.analyte, row.code) === key));
     if (holder) return holder;
   }
   return eligible[0];
@@ -742,7 +818,7 @@ function placeGraphs(sections: ReportSection[], graphs: ReportGraph[]): void {
   for (const graph of graphs) {
     const label = graph.label.toUpperCase().replace(/\s+/g, '');
     const anchors = GRAPH_ANCHORS.find(([pattern]) => pattern.test(label))?.[1] ?? DEFAULT_ANCHORS;
-    pageFor(sections, anchors, section => section.graphs && !section.other)?.frames.push(graph);
+    pageFor(sections, anchors, section => section.graphs)?.frames.push(graph);
   }
 }
 
@@ -771,9 +847,12 @@ function sectionsOf(
   parameters: ReportParameter[],
   outcome: CalculationOutcome,
   tests: ReportTest[],
-  judge: (names: string[], value: string, sent: string | null) => Omit<ReportParameter, 'code' | 'analyte' | 'value' | 'unit' | 'analyserFlag'>,
+  judge: Judge,
+  measuredAt: string | null,
 ): ReportSection[] {
-  const groups = groupByTest(parameters, parameter => parameterKey(parameter.analyte, parameter.code), tests);
+  const groups = groupByTest(parameters, parameter => parameterKey(parameter.analyte, parameter.code), tests, {
+    nameOf: parameter => parameter.code || parameter.analyte, heading: measuredAt,
+  });
   const printedCalculations = new Set<string>();
   const sections: ReportSection[] = [];
 
@@ -804,7 +883,7 @@ function sectionsOf(
           analyserFlag: null,
           calculated: true,
           method: methods.get(key) ?? null,
-          ...judge([result.analyte, ...(result.aliases ?? [])], result.value, null),
+          ...judge([result.analyte, ...(result.aliases ?? [])], result.value, result.unit, null),
         });
         const source = equationName(result.source);
         if (source) equations.push({ name: result.analyte, source });
@@ -828,37 +907,23 @@ function sectionsOf(
       withheld.push({ name: waiting.analyte, reason });
     }
 
-    const base = {
-      testCode: group.test?.testCode ?? OTHER_EXAMINATIONS.testCode,
-      name: group.test?.name ?? OTHER_EXAMINATIONS.name,
+    sections.push({
+      testCode: group.testCode,
+      name: group.name,
       specimen: group.test?.specimen?.trim() || null,
       method: group.test?.method?.trim() || null,
-      other: !group.test,
+      registered: Boolean(group.test),
       graphs: Boolean(group.test?.graphs),
       interpretation: String(group.test?.interpretation ?? '').trim() || null,
-    };
-    const parts = Math.max(1, Math.ceil(rows.length / ROWS_PER_PAGE));
-    for (let part = 0; part < parts; part += 1) {
-      sections.push({
-        ...base,
-        rows: rows.slice(part * ROWS_PER_PAGE, (part + 1) * ROWS_PER_PAGE),
-        // The notes belong beneath the last of the rows they explain.
-        equations: part === parts - 1 ? equations : [],
-        withheld: part === parts - 1 ? withheld : [],
-        part: part + 1,
-        parts,
-        frames: [],
-        findings: [],
-        spoken: [],
-      });
-    }
+      rows, equations, withheld, frames: [], findings: [], spoken: [],
+    });
   }
 
   // A transmission with nothing measured still prints, as one page that says so.
   if (!sections.length) {
     sections.push({
-      testCode: OTHER_EXAMINATIONS.testCode, name: OTHER_EXAMINATIONS.name, specimen: null, method: null,
-      rows: [], equations: [], withheld: [], other: true, part: 1, parts: 1,
+      testCode: 'LAB', name: measuredAt || 'Laboratory results', specimen: null, method: null,
+      rows: [], equations: [], withheld: [], registered: false,
       graphs: false, interpretation: null, frames: [], findings: [], spoken: [],
     });
   }
@@ -1082,7 +1147,8 @@ function valueCell(value: string | null | undefined, byHand: boolean): string {
  */
 function identityBlock(data: ReportData, section: ReportSection, template: ReportTemplate, context: PageContext): string {
   const line = (label: string, value: string) => `<div class="kv"><span>${esc(label)}</span><strong>${value}</strong></div>`;
-  const reported = line('Reported', show(context.issued));
+  // An authorised report was issued when it was signed; the footer says when this copy was printed.
+  const reported = line('Reported', show(data.release ? minute(data.release.signedAt) : context.issued));
   const number = line('Report No.', esc(reportNumber(data, section)));
 
   if (data.kind === 'control') {
@@ -1134,7 +1200,7 @@ function titleBlock(data: ReportData, section: ReportSection, template: ReportTe
     template.showAnalyserName && analyser && `<span><b>Analyser</b> ${esc(analyser)}</span>`,
   ].filter(Boolean).join('');
   return `<div class="titlebar">
-  <h1 class="exam">${esc(section.name)}${section.parts > 1 ? ` <span>(part ${section.part} of ${section.parts})</span>` : ''}</h1>
+  <h1 class="exam">${esc(section.name)}</h1>
   ${facts ? `<div class="facts">${facts}</div>` : ''}
 </div>`;
 }
@@ -1142,11 +1208,75 @@ function titleBlock(data: ReportData, section: ReportSection, template: ReportTe
 function referenceCell(parameter: ReportParameter, template: ReportTemplate): string {
   const population = template.showRangePopulation && parameter.referencePopulation
     ? `<span class="pop">${esc(parameter.referencePopulation)}</span>` : '';
-  if (parameter.referenceLow != null || parameter.referenceHigh != null) {
-    return `${esc(parameter.referenceLow ?? '')} – ${esc(parameter.referenceHigh ?? '')}${population}`;
-  }
+  const { referenceLow: low, referenceHigh: high } = parameter;
+  if (low != null && high != null) return `<span class="range">${esc(low)} – ${esc(high)}</span>${population}`;
+  // A limit on one side only is said as one: a dash with nothing after it reads as a range cut short.
+  if (low != null || high != null) return `<span class="range">${low != null ? `≥ ${esc(low)}` : `≤ ${esc(high)}`}</span>${population}`;
   if (parameter.referenceText) return `${esc(parameter.referenceText)}${population}`;
   return dash;
+}
+
+/**
+ * A unit as a report writes it. An analyser transmits plain characters, so
+ * 10^3/µL arrives as "10*3/uL" and µmol/L as "umol/L". The unit is the same;
+ * only its spelling is brought to standard notation.
+ */
+export function writtenUnit(unit: string): string {
+  const raised: Record<string, string> = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
+  return unit.trim()
+    .replace(/\b(?:x\s*)?10\s*(?:\*{1,2}|\^|E\+?)\s*0?(\d{1,2})(?=\s*\/|$)/gi, (_, power: string) => `10${[...power].map(digit => raised[digit]).join('')}`)
+    .replace(/(^|\/)(?:u|\u03bc|mc)(?=(?:l|g|mol|kat|IU|U)\b)/gi, '$1\u00b5')
+    .replace(/\b1\.73\s*m\^?2\b/i, '1.73 m²');
+}
+
+/**
+ * How the width of the table is shared between its columns, as percentages.
+ *
+ * Each column takes what its longest entry needs, and what is left over is
+ * divided so that the space between one column's text and the next is the same
+ * across the table. Where that space falls depends on the alignment: beside a
+ * column set to the left it is on its right, beside one set to the right on its
+ * left, and a centred column has it on both sides. A column given a width under
+ * Design has none here.
+ */
+function columnShares(section: ReportSection, template: ReportTemplate, columns: ReportColumn[]): Partial<Record<ReportColumn, number>> {
+  const { columnWidths, columnAlign, spacing } = template.layout;
+  const longest = (texts: Array<string | null | undefined>, limit: number) =>
+    Math.min(limit, texts.reduce((most, text) => Math.max(most, String(text ?? '').length), 0));
+  const rows = section.rows;
+  // In characters of the results' own type.
+  const needed: Record<ReportColumn, number> = {
+    parameter: longest(['Parameter', ...rows.map(row => (row.calculated ? row.analyte : (row.code || row.analyte)))], 30) * 1.12,
+    result: longest(['Result', ...rows.map(row => row.value)], 24),
+    flag: longest(['Flag', ...rows.map(row => row.flag)], 8),
+    unit: longest(['Unit', ...rows.map(row => (row.unit ? writtenUnit(row.unit) : ''))], 18) * 0.95,
+    reference: longest(['Reference range', ...rows.map(row => row.referenceText
+      ?? `${row.referenceLow ?? ''} – ${row.referenceHigh ?? ''}`),
+    ...(template.showRangePopulation ? rows.map(row => String(row.referencePopulation ?? '').slice(0, Math.ceil(String(row.referencePopulation ?? '').length * 0.85))) : [])], 36) * 0.95,
+    method: longest(['Method', ...rows.map(row => row.method)], 28) * 0.95,
+  };
+  const beside = (index: number) => (columns[index] ? columnAlign[columns[index]] : null);
+  const spare = columns.map((column, index) => {
+    if (columnAlign[column] === 'center') return beside(index - 1) === 'center' || beside(index + 1) === 'center' ? 1 : 2;
+    if (columnAlign[column] === 'right') return beside(index - 1) === 'right' || index === 0 ? 1 : 0;
+    if (index === columns.length - 1) return 0.7;
+    return beside(index + 1) === 'center' ? 0 : 1;
+  });
+  // The width of the page in the same characters, a little under two millimetres each.
+  const box = pageBox(template);
+  const graphs = template.showGraphs && section.frames.length ? 1 - (template.layout.sizes.graphs ?? 43) / 100 - 0.02 : 1;
+  const between = spacing.column ?? spacingDefault('column', template.density);
+  const size = template.textStyles.results.size ?? textDefaults('results', template).size;
+  const character = 0.19 * size;
+  const page = (box.widthMm - box.margins.left - box.margins.right) * graphs / character;
+  const natural = columns.map(column => needed[column] + between / character);
+  const left = Math.max(0, page - natural.reduce((sum, width) => sum + width, 0));
+  const parts = spare.reduce((sum, part) => sum + part, 0) || 1;
+  const widths = natural.map((width, index) => width + left * spare[index] / parts);
+  const total = widths.reduce((sum, width) => sum + width, 0);
+  return Object.fromEntries(columns
+    .map((column, index) => [column, Math.round(widths[index] / total * 1000) / 10] as const)
+    .filter(([column]) => columnWidths[column] == null));
 }
 
 function parameterTable(data: ReportData, section: ReportSection, template: ReportTemplate): string {
@@ -1154,7 +1284,8 @@ function parameterTable(data: ReportData, section: ReportSection, template: Repo
     return `<p class="empty">No parameter could be read out of this transmission.</p>`;
   }
   const columns = template.columns.length ? template.columns : DEFAULT_TEMPLATE.columns;
-  const head = columns.map(column => `<th class="c-${column}">${esc(column === 'reference' ? 'Reference range' : REPORT_COLUMN_LABELS[column])}</th>`).join('');
+  const shares = columnShares(section, template, columns);
+  const head = columns.map(column => `<th class="c-${column}"${shares[column] ? ` style="width: ${shares[column]}%"` : ''}>${esc(column === 'reference' ? 'Reference range' : REPORT_COLUMN_LABELS[column])}</th>`).join('');
 
   const body = section.rows.map(row => {
     const meaning = flagMeaning(row.flag);
@@ -1169,16 +1300,16 @@ function parameterTable(data: ReportData, section: ReportSection, template: Repo
       if (column === 'parameter') {
         const beneath = [
           row.calculated ? 'Calculated' : '',
-          template.showMethods && row.method ? row.method : '',
+          template.showMethods && row.method && !columns.includes('method') ? row.method : '',
         ].filter(Boolean).join(' · ');
         return `<td class="c-parameter">${esc(row.calculated ? row.analyte : (row.code || row.analyte))}`
-          + `${beneath ? `<span class="sub">${esc(beneath)}</span>` : ''}</td>`;
+          + `${beneath ? `<span class="sub${beneath.length > 34 ? ' long' : ''}">${esc(beneath)}</span>` : ''}</td>`;
       }
       if (column === 'result') return `<td class="c-result${tone}">${show(row.value)}</td>`;
       // The flag follows the range printed beside it, so a reader can check
       // one against the other and always find them agreeing.
       if (column === 'flag') return `<td class="c-flag${tone || ' t-none'}">${row.flag ? esc(row.flag) : ''}</td>`;
-      if (column === 'unit') return `<td class="c-unit">${row.unit ? esc(row.unit) : ''}</td>`;
+      if (column === 'unit') return `<td class="c-unit">${row.unit ? esc(writtenUnit(row.unit)) : ''}</td>`;
       if (column === 'reference') return `<td class="c-reference">${referenceCell(row, template)}</td>`;
       return `<td class="c-method">${esc(row.calculated ? 'Calculated' : (row.method ?? data.instrumentName ?? data.equipmentName ?? ''))}</td>`;
     };
@@ -1228,7 +1359,7 @@ function graphsBlock(section: ReportSection): string {
   const wide = section.frames.length > 6;
   return `<div class="graphs${wide ? ' three' : ''}">${section.frames.map(graph => `<figure>
   <figcaption>${esc(graph.label)}</figcaption>
-  ${graph.image ? `<img src="${esc(graph.image)}" alt="${esc(graph.label)}" />` : ''}
+  ${graph.image ? `<img class="pic" src="${esc(graph.image)}" alt="${esc(graph.label)}" />` : '<div class="pic"></div>'}
 </figure>`).join('')}</div>`;
 }
 
@@ -1244,7 +1375,7 @@ function findingsBlock(section: ReportSection, template: ReportTemplate): string
   const blocks = groups.map(group => {
     const lines = section.findings.filter(finding => finding.group === group);
     if (!lines.length) return '';
-    return `<div class="ipm"><h5>${esc(MESSAGE_GROUP_LABELS[group])} IP message</h5>`
+    return `<div class="ipm"><h5>${esc(group === 'other' ? 'IP message' : `${MESSAGE_GROUP_LABELS[group]} IP message`)}</h5>`
       + `<ul>${lines.map(line => `<li>${esc(line.text)}</li>`).join('')}</ul></div>`;
   }).filter(Boolean);
   const spoken = section.spoken.length
@@ -1261,7 +1392,6 @@ function findingsBlock(section: ReportSection, template: ReportTemplate): string
  * results.
  */
 function remarkBlock(data: ReportData, section: ReportSection, template: ReportTemplate, which: 'interpretation' | 'comment'): string {
-  if (section.part !== section.parts) return '';
   if (which === 'interpretation') {
     if (!template.showInterpretation || !section.interpretation) return '';
     return `<section class="remarks r-interpretation"><div class="remark"><h4>Interpretation</h4><p>${esc(section.interpretation)}</p></div></section>`;
@@ -1347,8 +1477,8 @@ function renderSheet(data: ReportData, section: ReportSection, template: ReportT
     }
   };
 
-  return `<article class="sheet${dense ? ' dense' : ''} style-${esc(template.headerStyle)}">
-  <div class="page" data-fit-mm="${pageBox(template).contentMm}">
+  return `<article class="sheet${dense ? ' dense' : ''} style-${esc(template.headerStyle)}" data-report="${data.id}">
+  <div class="page">
   ${crestMark}
   ${template.watermark ? `<div class="watermark">${esc(template.watermark)}</div>` : ''}
   ${headerBlock(template)}
@@ -1373,12 +1503,31 @@ export function renderReportPage(data: ReportData, template: ReportTemplate, opt
  * A sheet is drawn a millimetre short of the paper, because a page box of
  * exactly the paper's height is rounded up by some printers into a second,
  * blank page.
+ *
+ * A4 and Letter each carry the other as `alternate`. The two are close enough
+ * that a printer is often loaded with one while the design names the other,
+ * and a page drawn for the wrong one is shrunk by the printer and centred:
+ * that is what turned a margin of 13 mm into one of 23. The page is therefore
+ * able to lay itself out on whichever of the two it is printed on.
  */
-function pageBox(template: ReportTemplate): { widthMm: number; heightMm: number; contentMm: number } {
-  const paper = template.paper === 'A5' ? { w: 148, h: 210 } : template.paper === 'Letter' ? { w: 215.9, h: 279.4 } : { w: 210, h: 297 };
-  const margin = Math.min(30, Math.max(5, Number(template.marginMm) || 13));
-  const heightMm = paper.h - 1;
-  return { widthMm: paper.w, heightMm, contentMm: Math.round((heightMm - 2 * margin) * 10) / 10 };
+interface PageBox { widthMm: number; heightMm: number; contentMm: number }
+
+const PAPERS = { A4: { w: 210, h: 297 }, Letter: { w: 215.9, h: 279.4 }, A5: { w: 148, h: 210 } } as const;
+
+function pageBox(template: ReportTemplate): PageBox & { margins: ReturnType<typeof pageMargins>; alternate: PageBox | null } {
+  const margins = pageMargins(template);
+  const boxOf = (paper: { w: number; h: number }): PageBox => {
+    const heightMm = round(paper.h - 1);
+    return { widthMm: paper.w, heightMm, contentMm: round(heightMm - margins.top - margins.bottom) };
+  };
+  const alternate = template.paper === 'A4' ? PAPERS.Letter : template.paper === 'Letter' ? PAPERS.A4 : null;
+  return { ...boxOf(PAPERS[template.paper] ?? PAPERS.A4), margins, alternate: alternate ? boxOf(alternate) : null };
+}
+
+/** The smallest a page may be drawn to keep an examination on it: results no smaller than 6.5 points. */
+function smallestScale(template: ReportTemplate): number {
+  const size = template.textStyles.results.size ?? textDefaults('results', template).size;
+  return round(Math.min(0.95, Math.max(0.5, 6.5 / size)));
 }
 
 /* ============================================================================
@@ -1406,46 +1555,46 @@ function textTargets(part: TextPart, template: ReportTemplate): {
   switch (part) {
     case 'labName': {
       const at = ['.sheet .head .fac'];
-      return { sizes: [['.sheet .head .fac', letterhead ? 19 : 15]], colour: at, weight: at, emphasis: at, family: at };
+      return { sizes: [['.sheet .head .fac', letterhead ? 21.33 : 17.33]], colour: at, weight: at, emphasis: at, family: at };
     }
     case 'address': {
       const at = ['.sheet .head .org', '.sheet .head .addr', '.sheet .head .contact'];
       return {
-        sizes: [['.sheet .head .addr', 9.5], ['.sheet .head .org', letterhead ? 9.5 : 10], ['.sheet .head .contact', 9.5]],
+        sizes: [['.sheet .head .addr', 11.33], ['.sheet .head .org', letterhead ? 11.33 : 12], ['.sheet .head .contact', 11.33]],
         colour: at, weight: at, emphasis: at, family: at,
       };
     }
     case 'reportTitle': {
       const at = ['.sheet .doctitle'];
-      return { sizes: [['.sheet .doctitle', 9.5]], colour: at, weight: at, emphasis: at, family: at };
+      return { sizes: [['.sheet .doctitle', 12]], colour: at, weight: at, emphasis: at, family: at };
     }
     case 'examHeading': {
       const at = ['.sheet .exam'];
-      return { sizes: [['.sheet .exam', 14.5], ['.sheet .exam span', 10]], colour: at, weight: at, emphasis: at, family: at };
+      return { sizes: [['.sheet .exam', 16]], colour: at, weight: at, emphasis: at, family: at };
     }
     case 'patient': {
       const values = ['.sheet .identity .name', '.sheet .identity .agesex', '.sheet .identity .kv strong'];
       return {
-        sizes: [['.sheet .identity .kv strong', 10], ['.sheet .identity .name', 13.5], ['.sheet .identity .agesex', 10.5],
-          ['.sheet .identity .kv span', 8.5], ['.sheet .identity .byhand', 8]],
+        sizes: [['.sheet .identity .kv strong', 12], ['.sheet .identity .name', 15.33], ['.sheet .identity .agesex', 12.67],
+          ['.sheet .identity .kv span', 10], ['.sheet .identity .byhand', 9.33]],
         colour: values, weight: values, emphasis: values, family: ['.sheet .identity'],
       };
     }
     case 'results':
       return {
-        sizes: [['.sheet table.results td', 10.5], ['.sheet.dense table.results td', 10], ['.sheet table.results th', 8.5],
-          ['.sheet table.results td.c-parameter .sub', 8], ['.sheet table.results td.c-reference .pop', 8]],
+        sizes: [['.sheet table.results td', 12.67], ['.sheet.dense table.results td', 12], ['.sheet table.results th', 10.67],
+          ['.sheet table.results td.c-parameter .sub', 10], ['.sheet table.results td.c-reference .pop', 10]],
         colour: [UNFLAGGED_CELL], weight: [UNFLAGGED_CELL], emphasis: ['.sheet table.results td'],
         family: ['.sheet table.results th', '.sheet table.results td'],
       };
     case 'remarks':
       return {
-        sizes: [['.sheet .remark p', 9.5], ['.sheet .remark h4', 8.5]],
+        sizes: [['.sheet .remark p', 12], ['.sheet .remark h4', 10.67]],
         colour: ['.sheet .remark p'], weight: ['.sheet .remark p'], emphasis: ['.sheet .remark p'], family: ['.sheet .remark'],
       };
     case 'signature':
       return {
-        sizes: [['.sheet .sig-name', 10.5], ['.sheet .sig-role', 9], ['.sheet .sig-when', 8.5], ['.sheet .sig-caption', 8.5]],
+        sizes: [['.sheet .sig-name', 12.67], ['.sheet .sig-role', 11.33], ['.sheet .sig-when', 10.67], ['.sheet .sig-caption', 10.67]],
         // "Not authorised" keeps its own muted look, whatever the signer's style.
         colour: ['.sheet .sig:not(.unsigned) .sig-name', '.sheet .sig-role'],
         weight: ['.sheet .sig:not(.unsigned) .sig-name'],
@@ -1453,7 +1602,7 @@ function textTargets(part: TextPart, template: ReportTemplate): {
       };
     case 'footer':
       return {
-        sizes: [['.sheet .foot', 8.5]],
+        sizes: [['.sheet .foot', 10.67]],
         colour: ['.sheet .foot', '.sheet .foot .provenance', '.sheet .foot .delivery', '.sheet .foot .pageno'],
         weight: ['.sheet .foot'], emphasis: ['.sheet .foot'], family: ['.sheet .foot'],
       };
@@ -1472,7 +1621,7 @@ function textCss(template: ReportTemplate): string {
       const scale = pointsToPx(style.size) / at.sizes[0][1];
       for (const [selector, standard] of at.sizes) rules.push(`${selector} { font-size: ${round(standard * scale)}px; }`);
       if (part === 'patient') {
-        rules.push(`.sheet .identity .kv span, .sheet .identity .kv strong { line-height: ${round(15 * scale)}px; }`);
+        rules.push(`.sheet .identity .kv span, .sheet .identity .kv strong { line-height: ${round(17 * scale)}px; }`);
       }
     }
     if (style.colour) rules.push(`${at.colour.join(', ')} { color: ${style.colour}; }`);
@@ -1487,8 +1636,20 @@ function textCss(template: ReportTemplate): string {
 
 /** Where the parts that can be aligned are set, and the size of each picture. */
 function layoutCss(template: ReportTemplate): string {
-  const { align, sizes } = template.layout;
+  const { align, sizes, columnWidths, columnAlign, spacing } = template.layout;
   const rules: string[] = [];
+  for (const column of REPORT_COLUMNS) {
+    if (columnWidths[column] != null) rules.push(`.sheet table.results .c-${column} { width: ${columnWidths[column]}mm; }`);
+    if (columnAlign[column] !== DEFAULT_COLUMN_ALIGNMENT[column]) {
+      rules.push(`.sheet table.results .c-${column} { text-align: ${columnAlign[column]}; }`);
+    }
+  }
+  if (spacing.row != null) {
+    rules.push(`.sheet table.results.results td { padding-top: ${round(spacing.row / 2)}mm; padding-bottom: ${round(spacing.row / 2)}mm; }`);
+  }
+  if (spacing.column != null) {
+    rules.push(`.sheet table.results.results th, .sheet table.results.results td { padding-left: ${round(spacing.column / 2)}mm; padding-right: ${round(spacing.column / 2)}mm; }`);
+  }
   const flex = { left: 'flex-start', center: 'center', right: 'flex-end' } as const;
 
   if (align.title !== 'center') rules.push(`.sheet .doctitle { text-align: ${align.title}; }`);
@@ -1512,7 +1673,6 @@ function layoutCss(template: ReportTemplate): string {
   if (sizes.barcode != null) rules.push(`.sheet .identity .barcode img { height: ${sizes.barcode}mm; }`);
   if (sizes.qr != null) {
     rules.push(`.sheet .identity .qr img { width: ${sizes.qr}mm; height: ${sizes.qr}mm; }`);
-    rules.push(`.sheet .identity.has-qr { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr) ${round(sizes.qr + 2)}mm; }`);
   }
   if (sizes.graphs != null) rules.push(`.sheet .results-area.with-graphs { grid-template-columns: minmax(0, 1fr) ${sizes.graphs}%; }`);
   if (sizes.signature != null) {
@@ -1526,21 +1686,32 @@ function layoutCss(template: ReportTemplate): string {
 
 function styles(template: ReportTemplate): string {
   const box = pageBox(template);
-  const margin = Math.min(30, Math.max(5, Number(template.marginMm) || 13));
+  const { margins, alternate } = box;
   const accent = template.accentColour;
-  return `@page { size: ${template.paper}; margin: 0; }
+  const row = (density: ReportTemplate['density']) => round(spacingDefault('row', density) / 2);
+  const between = round(spacingDefault('column', template.density) / 2);
+  const onPaper = (paper: PageBox, suffix: string) => `.sheet { width: ${paper.widthMm}mm; min-height: ${paper.heightMm}mm; }
+  .page { zoom: var(--fit${suffix}, 1); --closer: var(--rows${suffix}, 1); min-height: calc(${paper.contentMm}mm / var(--fit${suffix}, 1)); }`;
+  /*
+   * A page that insisted on A4 was shrunk and centred by a printer holding
+   * Letter. Left open between the two, it is laid out on the paper the print
+   * dialog holds, by the rules for each further down.
+   */
+  return `@page { size: ${alternate ? 'auto' : template.paper}; margin: 0; }
 * { box-sizing: border-box; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body { margin: 0; padding: 0; background: #e9edf3; color: ${template.textColour};
-  font-family: ${fontStack(template.font)}; font-size: 10.5px; line-height: 1.4; }
+  font-family: ${fontStack(template.font)}; font-size: 12px; line-height: 1.35; }
 .toolbar { background: #eef3fb; border-bottom: 1px solid #c9d8ef; padding: 9px 14px; display: flex; gap: 12px; align-items: center; font-size: 12px; font-family: Arial, sans-serif; }
 .toolbar button { font: inherit; padding: 6px 16px; border: 1px solid ${accent}; background: ${accent}; color: #fff; border-radius: 4px; cursor: pointer; }
 .toolbar span { color: #44506a; }
 
 /* One examination to a sheet, each sheet one page. */
-.sheet { position: relative; background: #fff; width: ${box.widthMm}mm; min-height: ${box.heightMm}mm;
-  margin: 14px auto; padding: ${margin}mm; box-shadow: 0 2px 14px rgba(16, 28, 54, 0.14); overflow: hidden; }
-.page { position: relative; display: flex; flex-direction: column; min-height: ${box.contentMm}mm; }
+${onPaper(box, '')}
+.sheet { position: relative; background: #fff; margin: 14px auto;
+  padding: ${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm;
+  box-shadow: 0 2px 14px rgba(16, 28, 54, 0.14); overflow: hidden; }
+.page { position: relative; display: flex; flex-direction: column; }
 .page > .grow { flex: 1 1 auto; min-height: 6px; }
 .page > * { position: relative; }
 .watermark { position: absolute !important; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -1557,9 +1728,9 @@ body { margin: 0; padding: 0; background: #e9edf3; color: ${template.textColour}
 .head .titles { grid-column: 2; text-align: center; }
 .head.no-crest { grid-template-columns: minmax(0, 1fr); }
 .head.no-crest .titles { grid-column: 1; }
-.head .org { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: ${accent}; }
-.head .fac { font-size: 15px; font-weight: 700; line-height: 1.25; }
-.head .addr { font-size: 9.5px; color: #4b5563; }
+.head .org { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: ${accent}; }
+.head .fac { font-size: 17.33px; font-weight: 700; line-height: 1.25; }
+.head .addr { font-size: 11.33px; color: #374151; }
 .head.centred .titles { font-family: "Times New Roman", Times, Georgia, serif; }
 .head.centred .fac, .head.centred .org { text-transform: uppercase; letter-spacing: 0.04em; }
 .head.left { grid-template-columns: 66px minmax(0, 1fr); }
@@ -1577,41 +1748,44 @@ body { margin: 0; padding: 0; background: #e9edf3; color: ${template.textColour}
 .head.letterhead.no-crest { grid-template-columns: minmax(0, 1fr) auto; }
 .head.letterhead .crest img { height: 21mm; width: auto; max-width: 32mm; }
 .head.letterhead .titles { grid-column: auto; text-align: left; }
-.head.letterhead .fac { font-size: 19px; line-height: 1.15; color: ${accent}; letter-spacing: 0.005em; }
-.head.letterhead .org { margin-top: 2px; font-size: 9.5px; color: #374151; }
-.head.letterhead .addr { margin-top: 1px; font-size: 9.5px; }
-.head.letterhead .contact { font-size: 9.5px; color: #374151; text-align: right; line-height: 1.5; white-space: nowrap; }
+.head.letterhead .fac { font-size: 21.33px; line-height: 1.15; color: ${accent}; letter-spacing: 0.005em; }
+.head.letterhead .org { margin-top: 2px; font-size: 11.33px; color: #374151; }
+.head.letterhead .addr { margin-top: 1px; font-size: 11.33px; }
+.head.letterhead .contact { font-size: 11.33px; color: #374151; text-align: right; line-height: 1.4; white-space: nowrap; }
 
-.doctitle { margin: 7px 0 6px; text-align: center; font-size: 9.5px; font-weight: 700; letter-spacing: 0.16em;
-  text-transform: uppercase; color: #4b5563; }
+.doctitle { margin: 6px 0 5px; text-align: center; font-size: 12px; font-weight: 700; letter-spacing: 0.1em;
+  text-transform: uppercase; color: #374151; }
 
 /* Who the result belongs to, what was asked for, and when. */
-.identity { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr); gap: 0 14px;
-  border: 1px solid #d4dae4; border-radius: 4px; padding: 7px 10px; }
-.identity.has-qr { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr) 19mm; }
-.identity.control { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.identity .col { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 1.5px 8px; align-content: start; min-width: 0; }
+.identity { display: flex; flex-wrap: wrap; gap: 6px 0; overflow: hidden;
+  border: 1px solid #c7cdd6; border-radius: 4px; padding: 7px 10px; }
+/* Each part takes the width its own text needs and the spare room is shared
+   between them. Where larger text leaves too little, a part moves to a line of
+   its own, so nothing is ever printed over anything else. The rule of the
+   first part on a line falls outside the box and is not seen. */
+.identity .col { flex: 1 1 auto; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 1.5px 8px; align-content: start;
+  min-width: 0; max-width: 100%; margin-left: -11px; padding: 0 12px 0 10px; border-left: 1px solid #d4dae4; }
+.identity .col.who { flex: 1.3 1 52mm; }
+.identity.control .col { flex: 1 1 40%; }
 .identity .col > .name, .identity .col > .agesex, .identity .col > .barcode { grid-column: 1 / -1; }
-.identity .col + .col { border-left: 1px solid #e5e7eb; padding-left: 12px; }
-.identity .name { font-size: 13.5px; font-weight: 700; line-height: 1.2; color: #111827; word-break: break-word; }
-.identity .agesex { font-size: 10.5px; font-weight: 600; color: #1f2937; margin-bottom: 1px; }
+.identity .name { font-size: 15.33px; font-weight: 700; line-height: 1.2; color: #111827; overflow-wrap: anywhere; }
+.identity .agesex { font-size: 12.67px; font-weight: 600; color: #1f2937; margin-bottom: 1px; }
 .identity .kv { display: contents; }
-.identity .kv span { font-size: 8.5px; line-height: 15px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; }
-.identity .kv strong { font-size: 10px; line-height: 15px; font-weight: 600; color: #111827; word-break: break-word; font-variant-numeric: tabular-nums; }
+.identity .kv span { font-size: 10px; line-height: 17px; color: #4b5563; white-space: nowrap; }
+.identity .kv strong { font-size: 12px; line-height: 17px; font-weight: 600; color: #111827; max-width: 58mm; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .identity .dates .kv strong { white-space: nowrap; }
 .identity .barcode img { height: 8.5mm; max-width: 100%; display: block; object-fit: contain; object-position: left center; }
 .identity .barcode { margin-bottom: 1px; }
-.identity .qr { display: flex; align-items: center; justify-content: flex-end; border-left: 1px solid #e5e7eb; padding-left: 8px; }
+.identity .qr { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; margin-left: -1px; border-left: 1px solid #d4dae4; padding-left: 9px; }
 .identity .qr img { width: 17mm; height: 17mm; display: block; }
-.byhand { margin-left: 5px; font-style: normal; font-weight: 400; font-size: 8px; color: #92400e;
-  border: 1px solid #f2c48f; border-radius: 3px; padding: 0 3px; white-space: nowrap; vertical-align: 1px; }
+.byhand { margin-left: 5px; font-style: normal; font-weight: 400; font-size: 9.33px; color: #92400e;
+  border: 1px solid #d99a5b; border-radius: 3px; padding: 0 3px; white-space: nowrap; vertical-align: 1px; }
 
 /* The examination. */
-.titlebar { margin: 9px 0 6px; text-align: center; }
-.exam { margin: 0; font-size: 14.5px; font-weight: 700; color: ${accent}; letter-spacing: 0.02em; text-transform: uppercase; }
-.exam span { font-size: 10px; font-weight: 400; color: #6b7280; text-transform: none; letter-spacing: 0; }
-.facts { margin-top: 2px; display: flex; justify-content: center; flex-wrap: wrap; gap: 3px 16px; font-size: 9.5px; color: #374151; }
-.facts b { font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em; font-size: 8.5px; margin-right: 3px; }
+.titlebar { margin: 8px 0 5px; text-align: center; }
+.exam { margin: 0; font-size: 16px; line-height: 1.2; font-weight: 700; color: ${accent}; letter-spacing: 0.02em; text-transform: uppercase; }
+.facts { margin-top: 2px; display: flex; justify-content: center; flex-wrap: wrap; gap: 2px 16px; font-size: 11.33px; color: #1f2937; }
+.facts b { font-weight: 400; color: #4b5563; margin-right: 3px; }
 ${template.font === 'mixed' ? `.head .titles, .exam, .doctitle, table.results th { font-family: "Times New Roman", Times, Georgia, serif; }` : ''}
 ${template.font === 'mono-values' ? `.c-result, .c-reference, .c-unit { font-family: ui-monospace, "Courier New", monospace; }` : ''}
 
@@ -1619,48 +1793,50 @@ ${template.font === 'mono-values' ? `.c-result, .c-reference, .c-unit { font-fam
 .results-area { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 14px; align-items: start; }
 .results-area.with-graphs { grid-template-columns: minmax(0, 1fr) 43%; }
 .table-col { min-width: 0; }
+/* The width of each column is worked out with the table, from what it holds. */
 table.results { width: 100%; border-collapse: collapse; }
-table.results th { text-align: left; font-size: 8.5px; letter-spacing: 0.06em; text-transform: uppercase; color: #fff;
-  background: ${accent}; padding: 4px 6px; font-weight: 700; white-space: nowrap; }
-table.results td { padding: 3.5px 6px; border-bottom: 1px solid #e5e7eb; vertical-align: top; font-size: 10.5px; }
-.sheet.dense table.results td { padding: 2px 6px; font-size: 10px; line-height: 1.28; }
-.sheet.dense table.results th { padding: 3px 6px; }
-table.results tr:last-child td { border-bottom: 1px solid #9ca3af; }
-.c-result, .c-flag { font-variant-numeric: tabular-nums; }
-th.c-result, td.c-result { text-align: right; width: 70px; font-weight: 600; }
-th.c-flag, td.c-flag { width: 32px; text-align: center; font-weight: 700; }
-td.c-flag.t-none { font-weight: 400; color: #9ca3af; }
-th.c-unit, td.c-unit { width: 66px; color: #4b5563; }
-th.c-reference, td.c-reference { width: 112px; color: #374151; font-variant-numeric: tabular-nums; }
-td.c-reference .pop { display: block; font-size: 8px; color: #9ca3af; }
-th.c-method, td.c-method { width: 96px; color: #4b5563; font-size: 9px; }
+table.results thead tr { background: ${accent}; }
+table.results th { font-size: 10.67px; color: #fff; background: ${accent}; padding: 1mm ${between}mm; font-weight: 700; white-space: nowrap; }
+table.results td { padding: calc(${row('comfortable')}mm * var(--closer, 1)) ${between}mm; border-bottom: 1px solid #d8dde5; vertical-align: top; font-size: 12.67px; line-height: 1.25; }
+.sheet.dense table.results td { padding-top: calc(${row('compact')}mm * var(--closer, 1)); padding-bottom: calc(${row('compact')}mm * var(--closer, 1)); font-size: 12px; }
+.sheet.dense table.results th { padding-top: 0.8mm; padding-bottom: 0.8mm; }
+table.results tr:last-child td { border-bottom: 1px solid #6b7280; }
+${REPORT_COLUMNS.map(column => `.c-${column} { text-align: ${DEFAULT_COLUMN_ALIGNMENT[column]}; }`).join('\n')}
+.c-result, .c-flag, .c-unit, .c-reference .range { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.c-result { font-weight: 600; }
+td.c-flag { font-weight: 700; }
+td.c-flag.t-none { font-weight: 400; color: #4b5563; }
+td.c-unit, td.c-reference, td.c-method { color: #1f2937; }
+td.c-reference .pop { display: block; font-size: 10px; color: #4b5563; }
 td.c-parameter { font-weight: 600; }
-td.c-parameter .sub { display: block; font-weight: 400; font-size: 8px; line-height: 1.2; color: #6b7280; letter-spacing: 0.01em; }
+/* The line beneath a name runs on under the result, which has nothing there, so a long method does not widen the column. */
+td.c-parameter .sub { display: block; width: 0; min-width: 100%; white-space: nowrap; font-weight: 400; font-size: 10px; line-height: 1.2; color: #4b5563; }
+td.c-parameter .sub.long { white-space: normal; }
 td.t-high, td.t-critical { color: #b91c1c; font-weight: 700; }
 td.t-low { color: #1d4ed8; font-weight: 700; }
 td.t-abnormal { color: #b45309; font-weight: 700; }
-.none { color: #9ca3af; font-weight: 400; }
-.empty { font-size: 11px; color: #6b7280; padding: 10px 0; }
+.none { color: #6b7280; font-weight: 400; }
+.empty { font-size: 12px; color: #374151; padding: 10px 0; }
 .notes { margin-top: 5px; display: flex; flex-direction: column; gap: 2px; }
-.legend { margin: 0; font-size: 8.5px; color: #4b5563; display: flex; gap: 4px 14px; flex-wrap: wrap; }
+.legend { margin: 0; font-size: 10.67px; color: #374151; display: flex; gap: 4px 14px; flex-wrap: wrap; }
 .legend b { color: ${accent}; margin-right: 3px; }
-.withheld { margin: 0; font-size: 8.5px; color: #4b5563; line-height: 1.4; }
+.withheld { margin: 0; font-size: 10.67px; color: #374151; line-height: 1.4; }
 .withheld b { color: #1f2937; }
 
 /* The analyser's graphs: a frame each, labelled as its own printout labels them. */
 .graphs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .graphs.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.graphs figure { margin: 0; border: 1px solid #c7cdd6; border-radius: 3px; background: #fff; aspect-ratio: 1 / 0.86;
-  display: flex; flex-direction: column; overflow: hidden; break-inside: avoid; }
-.graphs figcaption { padding: 2px 5px; font-size: 8px; font-weight: 700; letter-spacing: 0.06em; color: #374151;
+.graphs figure { margin: 0; border: 1px solid #c7cdd6; border-radius: 3px; background: #fff;
+  overflow: hidden; break-inside: avoid; }
+.graphs figcaption { padding: 1px 5px; font-size: 10px; font-weight: 700; color: #1f2937;
   border-bottom: 1px solid #e5e7eb; background: #f8fafc; }
-.graphs img { flex: 1 1 auto; min-height: 0; width: 100%; object-fit: contain; display: block; }
+.graphs .pic { display: block; width: 100%; aspect-ratio: 1 / 0.8; object-fit: contain; }
 
 /* What the analyser suspected, as its own printout groups it. */
 .messages { margin-top: 8px; padding-top: 5px; border-top: 1px solid #d1d5db; display: flex; gap: 6px 20px; flex-wrap: wrap; align-items: flex-start; }
-.ipm { min-width: 130px; flex: 1 1 130px; }
-.ipm h5 { margin: 0 0 2px; font-size: 8.5px; text-transform: uppercase; letter-spacing: 0.06em; color: ${accent}; }
-.ipm ul { margin: 0; padding-left: 13px; font-size: 9.5px; }
+.ipm { min-width: 150px; flex: 1 1 150px; }
+.ipm h5 { margin: 0 0 2px; font-size: 10.67px; color: ${accent}; }
+.ipm ul { margin: 0; padding-left: 16px; font-size: 12px; }
 .ipm li { margin: 0 0 1px; }
 
 /* The interpretation and the comment. */
@@ -1670,30 +1846,29 @@ td.t-abnormal { color: #b45309; font-weight: 700; }
 .page > :not(.doctitle) + .identity { margin-top: 8px; }
 .page > :not(.titlebar) + .results-area { margin-top: 8px; }
 .remark { border-left: 2.5px solid ${accent}; padding: 1px 0 1px 9px; }
-.remark h4 { margin: 0 0 1px; font-size: 8.5px; text-transform: uppercase; letter-spacing: 0.07em; color: ${accent}; }
-.remark p { margin: 0; font-size: 9.5px; color: #1f2937; white-space: pre-line; line-height: 1.42; }
-.disclaimer { margin-top: 8px; font-size: 8.5px; color: #4b5563; }
+.remark h4 { margin: 0 0 1px; font-size: 10.67px; color: ${accent}; }
+.remark p { margin: 0; font-size: 12px; color: #1f2937; white-space: pre-line; line-height: 1.38; }
+.disclaimer { margin: 8px 0 0; font-size: 10.67px; color: #374151; }
 
-.end { margin: 8px 0 0; display: flex; align-items: center; gap: 10px; font-size: 8.5px; font-weight: 700;
-  letter-spacing: 0.14em; text-transform: uppercase; color: #6b7280; }
+.end { margin: 8px 0 0; display: flex; align-items: center; gap: 10px; font-size: 10.67px; font-weight: 700; color: #4b5563; }
 .end::before, .end::after { content: ''; flex: 1 1 auto; border-top: 1px solid #d1d5db; }
 
 /* Who released the report. */
 .sign { display: flex; justify-content: flex-end; margin-top: 8px; }
 .sig { width: 64mm; text-align: center; }
-.sig-caption { font-size: 8.5px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.06em; }
+.sig-caption { font-size: 10.67px; color: #4b5563; }
 .sig-space { height: 14mm; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid #374151; }
 .sig-space img { max-height: 13mm; max-width: 52mm; object-fit: contain; display: block; }
-.sig-name { margin-top: 3px; font-size: 10.5px; font-weight: 700; color: #111827; }
-.sig-role { font-size: 9px; color: #374151; }
-.sig-when { font-size: 8.5px; color: #6b7280; font-variant-numeric: tabular-nums; }
-.sig.unsigned .sig-name { font-weight: 600; color: #6b7280; letter-spacing: 0.04em; }
+.sig-name { margin-top: 3px; font-size: 12.67px; font-weight: 700; color: #111827; }
+.sig-role { font-size: 11.33px; color: #1f2937; }
+.sig-when { font-size: 10.67px; color: #4b5563; font-variant-numeric: tabular-nums; }
+.sig.unsigned .sig-name { font-weight: 600; color: #4b5563; }
 
-.foot { margin-top: 8px; border-top: 1px solid #9ca3af; padding-top: 4px; font-size: 8.5px; color: #4b5563; }
+.foot { margin-top: 8px; border-top: 1px solid #9ca3af; padding-top: 4px; font-size: 10.67px; line-height: 1.3; color: #374151; }
 .foot-row { display: flex; justify-content: space-between; gap: 12px; }
 .pageno { font-weight: 700; white-space: nowrap; color: #111827; }
-.provenance { margin-top: 2px; display: flex; justify-content: space-between; gap: 12px; color: #6b7280; }
-.delivery { margin-top: 2px; color: #6b7280; }
+.provenance { margin-top: 2px; display: flex; justify-content: space-between; gap: 12px; color: #4b5563; }
+.delivery { margin-top: 2px; color: #4b5563; }
 .sheet.style-letterhead .foot { border-bottom: 3.5px solid ${accent}; padding-bottom: 4px; }
 
 /* As set under Design: the layout, then the text styles. */
@@ -1705,46 +1880,156 @@ ${textCss(template)}
   .toolbar { display: none; }
   .sheet { margin: 0; box-shadow: none; break-after: page; page-break-after: always; }
   .sheet:last-of-type { break-after: auto; page-break-after: auto; }
-}`;
+}
+${alternate ? `/* Printed on the other of A4 and Letter, the page lays itself out on that paper. */
+@media print and (${alternate.heightMm < box.heightMm ? 'max' : 'min'}-height: ${round((alternate.heightMm + box.heightMm) / 2)}mm) {
+  ${onPaper(alternate, '-alternate')}
+}` : ''}
+/* While the pages are being measured. */
+.measuring .page { min-height: 0; }
+.measuring .page > .grow { min-height: 6px; }
+${alternate ? `.on-alternate .sheet { width: ${alternate.widthMm}mm; }
+.on-alternate .page { zoom: var(--fit-alternate, 1); --closer: var(--rows-alternate, 1); }` : ''}`;
 }
 
 /**
- * Keep each page to one sheet of paper.
+ * Keep each examination to one sheet of paper, and to a second only when it
+ * cannot be read on one.
  *
- * The server sets a long examination closer; this then measures each page as
- * drawn and, where it would still run over, scales that page down to fit, no
- * smaller than about two thirds. Scaling changes where lines wrap, so a page is
- * measured again at each scale tried, and the largest scale that fits is kept.
+ * Each page is measured as drawn. Where it runs over, the rows of the results
+ * are brought closer together, and then the whole page is drawn smaller, down to the smallest size at which the results can still be read; scaling
+ * changes where lines wrap, so a page is measured again at each scale tried
+ * and the largest that fits is kept. Only an examination too long even for
+ * that continues on another page, which carries the same headings, and the
+ * first page is filled before anything moves to the second.
+ *
+ * The scale is worked out for the paper the design names and, for A4 and
+ * Letter, for the other of the two, because the paper in the printer is not
+ * known until it prints. The page rules above choose between them.
+ *
  * Run when the page loads and again just before it prints, so the measurement
  * is of the page actually printed.
  */
-const FIT_SCRIPT = `(function () {
+const fitScript = (template: ReportTemplate) => {
+  const box = pageBox(template);
+  const settings = {
+    room: box.contentMm, alternate: box.alternate?.contentMm ?? null, smallest: smallestScale(template),
+    // How close the rows may come before the page is drawn smaller. A spacing the laboratory set is kept.
+    closest: template.layout.spacing.row == null ? 0.3 : 1,
+  };
+  return `(function () {
+  var SET = ${JSON.stringify(settings)};
   var MM = 96 / 25.4;
-  function fit() {
-    var pages = document.querySelectorAll('.sheet > .page');
-    for (var i = 0; i < pages.length; i += 1) {
-      var page = pages[i];
-      var room = Number(page.getAttribute('data-fit-mm')) * MM;
-      if (!room) continue;
-      page.style.zoom = '';
-      page.style.minHeight = '0px';
-      var natural = page.getBoundingClientRect().height;
-      if (natural <= room) { page.style.minHeight = room + 'px'; continue; }
-      var fits = 0.62, over = 1, zoom = Math.max(0.62, Math.min(0.999, room / natural));
-      for (var step = 0; step < 8; step += 1) {
-        page.style.zoom = String(zoom);
-        if (page.getBoundingClientRect().height <= room) fits = zoom; else over = zoom;
-        zoom = (fits + over) / 2;
-      }
-      fits = Math.floor(fits * 1000) / 1000;
-      page.style.zoom = String(fits);
-      page.style.minHeight = (room / fits) + 'px';
+  var root = document.documentElement;
+
+  /* The largest value of one setting at which the page still fits, or 0 where even the least does not. */
+  function largest(page, name, least, room) {
+    function height(value) {
+      page.style.setProperty(name, String(value));
+      return page.getBoundingClientRect().height;
     }
+    var natural = height(1);
+    if (natural <= room) return 1;
+    if (height(least) > room) return 0;
+    var fits = least, over = 1, value = Math.max(least, Math.min(0.999, room / natural));
+    for (var step = 0; step < 9; step += 1) {
+      if (height(value) <= room) fits = value; else over = value;
+      value = (fits + over) / 2;
+    }
+    fits = Math.floor(fits * 1000) / 1000;
+    page.style.setProperty(name, String(fits));
+    return fits;
+  }
+
+  /* The rows are brought closer first, and the page drawn smaller only when that is not enough. */
+  function scaleOf(page, suffix, room, smallest) {
+    page.style.setProperty('--fit' + suffix, '1');
+    if (SET.closest < 1 && largest(page, '--rows' + suffix, SET.closest, room)) return 1;
+    if (SET.closest < 1) page.style.setProperty('--rows' + suffix, String(SET.closest));
+    return largest(page, '--fit' + suffix, smallest, room);
+  }
+
+  function strip(sheet, selector) {
+    var found = sheet.querySelectorAll(selector);
+    for (var i = 0; i < found.length; i += 1) found[i].remove();
+  }
+
+  /* Move what does not fit to a page of its own, under the same headings. */
+  function carryOver(sheet, room) {
+    var rows = sheet.querySelectorAll('table.results tbody tr');
+    if (rows.length < 2) return null;
+    var next = sheet.cloneNode(true);
+    strip(sheet, '.messages, .remarks, .withheld, .end');
+    strip(next, '.graphs');
+    var area = next.querySelector('.results-area');
+    if (area) area.classList.remove('with-graphs');
+    var page = sheet.querySelector('.page');
+    // Filled at a size a little under the design's own, so the examination takes the fewest pages.
+    page.style.setProperty('--fit', String(Math.min(1, Math.max(SET.smallest, 0.85))));
+    var body = sheet.querySelector('table.results tbody');
+    var kept = rows.length;
+    var tall = page.getBoundingClientRect().height;
+    while (kept > 1 && tall > room) {
+      kept -= 1; body.removeChild(rows[kept]);
+      var now = page.getBoundingClientRect().height;
+      // The graphs beside the results are the taller: moving results on frees nothing more.
+      if (now >= tall) { body.appendChild(rows[kept]); kept += 1; break; }
+      tall = now;
+    }
+    // Everything fitted once the remarks moved on: the next page still carries a result above them.
+    if (kept === rows.length) { kept -= 1; body.removeChild(rows[kept]); }
+    var moved = next.querySelectorAll('table.results tbody tr');
+    for (var i = 0; i < kept; i += 1) moved[i].remove();
+    sheet.parentNode.insertBefore(next, sheet.nextSibling);
+    return next;
+  }
+
+  function number() {
+    var sheets = document.querySelectorAll('.sheet');
+    var totals = {}, at = {};
+    for (var i = 0; i < sheets.length; i += 1) totals[sheets[i].dataset.report] = (totals[sheets[i].dataset.report] || 0) + 1;
+    for (var j = 0; j < sheets.length; j += 1) {
+      var report = sheets[j].dataset.report;
+      at[report] = (at[report] || 0) + 1;
+      var label = sheets[j].querySelector('.pageno');
+      if (label) label.textContent = 'Page ' + at[report] + ' of ' + totals[report];
+    }
+    var count = document.querySelector('[data-pages]');
+    if (count) count.textContent = sheets.length + (sheets.length === 1 ? ' page' : ' pages');
+  }
+
+  function fit() {
+    root.classList.add('measuring');
+    var sheets = Array.prototype.slice.call(document.querySelectorAll('.sheet'));
+    for (var i = 0; i < sheets.length && i < 400; i += 1) {
+      var sheet = sheets[i];
+      var page = sheet.querySelector('.page');
+      if (!page) continue;
+      if (!scaleOf(page, '', SET.room * MM, SET.smallest)) {
+        var next = carryOver(sheet, SET.room * MM);
+        if (next) sheets.splice(i + 1, 0, next);
+        if (!scaleOf(page, '', SET.room * MM, SET.smallest)) page.style.setProperty('--fit', String(SET.smallest));
+      }
+    }
+    if (SET.alternate) {
+      root.classList.add('on-alternate');
+      for (var k = 0; k < sheets.length; k += 1) {
+        var other = sheets[k].querySelector('.page');
+        // The paper is not the one designed for, so it may be drawn a little smaller still before it is cut.
+        if (other && !scaleOf(other, '-alternate', SET.alternate * MM, SET.smallest * 0.85)) {
+          other.style.setProperty('--fit-alternate', String(SET.smallest * 0.85));
+        }
+      }
+      root.classList.remove('on-alternate');
+    }
+    root.classList.remove('measuring');
+    number();
   }
   fit();
   window.addEventListener('load', fit);
   window.addEventListener('beforeprint', fit);
 })();`;
+};
 
 export interface RenderOptions {
   autoprint?: boolean;
@@ -1763,7 +2048,7 @@ export function renderReportDocument(reports: ReportData[], template: ReportTemp
   const pages = reports.reduce((sum, report) => sum + report.sections.length, 0);
   const toolbar = options.toolbar === false ? '' : `<div class="toolbar">
   <button onclick="window.print()">Print / Save as PDF</button>
-  <span>${esc(reports.length)} report${reports.length === 1 ? '' : 's'}, ${esc(pages)} page${pages === 1 ? '' : 's'}${options.printedBy ? ` · prepared by ${esc(options.printedBy)}` : ''}</span>
+  <span>${esc(reports.length)} report${reports.length === 1 ? '' : 's'}, <span data-pages>${esc(pages)} page${pages === 1 ? '' : 's'}</span>${options.printedBy ? ` · prepared by ${esc(options.printedBy)}` : ''}</span>
 </div>`;
   const issued = nowStamp();
 
@@ -1775,7 +2060,7 @@ export function renderReportDocument(reports: ReportData[], template: ReportTemp
 </head><body>
 ${toolbar}
 ${reports.map(report => renderReportPage(report, template, { issued, printedBy: options.printedBy ?? null })).join('\n')}
-${options.script === false ? '' : `<script>${FIT_SCRIPT}</script>`}
+${options.script === false ? '' : `<script>${fitScript(template)}</script>`}
 ${options.autoprint ? '<script>window.addEventListener("load", () => setTimeout(() => window.print(), 350));</script>' : ''}
 </body></html>`;
 }

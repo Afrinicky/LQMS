@@ -7,9 +7,10 @@
  * nothing is written again once it has decided.
  */
 import {
-  DEFAULT_REPORT_TESTS, parameterKey, type ReportTest,
+  DEFAULT_REPORT_TESTS, FORMER_FBC_MEMBERS, parameterKey, type ReportTest,
 } from '../../shared/constants/reportTests.js';
 import { ANALYTE_DICTIONARY, canonicalAnalyte } from '../../shared/constants/formIntelligence.js';
+import { REPORT_PARAMETERS } from '../../shared/constants/reportParameters.js';
 import { activeFormulas } from '../../shared/constants/clinicalFormulas.js';
 import { allFormulas } from './clinicalFormulaStore.js';
 
@@ -55,17 +56,37 @@ function fromRow(row: any): ReportTest {
   };
 }
 
-/** Write the shipped definitions into an empty register. */
+/**
+ * Write the shipped definitions the register does not hold yet.
+ *
+ * A shipped examination can be switched off but not removed, so one that is
+ * absent is one this version brought. It is written switched on, unless the
+ * laboratory already reports any of its parameters under an examination of
+ * its own, which then stands. The blood count takes its fuller list only
+ * where the laboratory never changed the one first shipped.
+ */
 function ensureSeeded(db: DB): void {
-  const count = Number((db.prepare('SELECT COUNT(*) AS n FROM rf_report_tests').get() as any)?.n ?? 0);
-  if (count > 0) return;
+  const held = db.prepare('SELECT test_code, members, calculated, is_builtin FROM rf_report_tests').all() as any[];
+  const codes = new Set(held.map(row => String(row.test_code)));
+  const missing = DEFAULT_REPORT_TESTS.filter(test => !codes.has(test.testCode));
+  const count = held.find(row => row.test_code === 'FBC' && Number(row.is_builtin) === 1);
+  const formerCount = count && JSON.stringify(list(count.members)) === JSON.stringify(FORMER_FBC_MEMBERS);
+  if (!missing.length && !formerCount) return;
+
+  const own = new Set(held.filter(row => Number(row.is_builtin) !== 1)
+    .flatMap(row => [...list(row.members), ...list(row.calculated)]).map(name => parameterKey(name)));
   const insert = db.prepare(`INSERT OR IGNORE INTO rf_report_tests
       (test_code, name, specimen, method, members, calculated, graphs, sort_order, is_active, is_builtin)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`);
   db.transaction(() => {
-    for (const test of DEFAULT_REPORT_TESTS) {
+    for (const test of missing) {
       insert.run(test.testCode, test.name, test.specimen, test.method,
-        JSON.stringify(test.members), JSON.stringify(test.calculated), test.graphs ? 1 : 0, test.sortOrder);
+        JSON.stringify(test.members), JSON.stringify(test.calculated), test.graphs ? 1 : 0, test.sortOrder,
+        test.members.some(name => own.has(parameterKey(name))) ? 0 : 1);
+    }
+    if (formerCount) {
+      db.prepare("UPDATE rf_report_tests SET members = ? WHERE test_code = 'FBC' AND is_builtin = 1")
+        .run(JSON.stringify(DEFAULT_REPORT_TESTS.find(test => test.testCode === 'FBC')!.members));
     }
   })();
 }
@@ -90,7 +111,10 @@ export function testById(db: DB, id: number): ReportTest | null {
 
 /** The parameters an examination may carry: this system's own names for them. */
 export function parameterChoices(): Array<{ key: string; label: string; discipline: string }> {
-  return ANALYTE_DICTIONARY.map(entry => ({ key: entry.canonical, label: entry.canonical, discipline: entry.discipline }));
+  return [
+    ...ANALYTE_DICTIONARY.map(entry => ({ key: entry.canonical, label: entry.canonical, discipline: entry.discipline as string })),
+    ...REPORT_PARAMETERS.map(entry => ({ key: entry.name, label: entry.name, discipline: entry.discipline as string })),
+  ];
 }
 
 /**

@@ -45,7 +45,7 @@ type Kept = {
 };
 
 type Examination = {
-  testCode: string; name: string; other: boolean; pages: number; rows: number;
+  testCode: string; name: string; rows: number;
   interpretation: string | null; graphs: boolean; frames: number; pictures: number;
   comment: { text: string; writtenBy: string | null; writtenAt: string | null } | null;
 };
@@ -76,6 +76,7 @@ type Prepared = {
     sources: { collectedAt: Source | null; ward: Source | null; doctor: Source | null };
   };
   graphsKept: boolean;
+  graphsNote?: string | null;
   examinations: Examination[];
   release: { signerName: string; designation: string | null; signedAt: string } | null;
   withdrawal: { signerName: string; signedAt: string; withdrawnAt: string; withdrawnBy: string | null; reason: string | null } | null;
@@ -1270,9 +1271,9 @@ function Details({
               <li key={exam.testCode} className="rpw-exam">
                 <div className="rpw-exam-head">
                   <strong>{exam.name}</strong>
-                  <span>{plural(exam.rows, 'parameter')}{exam.pages > 1 ? `, ${plural(exam.pages, 'page')}` : ''}</span>
+                  <span>{plural(exam.rows, 'parameter')}</span>
                 </div>
-                <Graphs exam={exam} kept={prepared.graphsKept} printed={prepared.design?.graphs ?? true} />
+                <Graphs exam={exam} kept={prepared.graphsKept} note={prepared.graphsNote ?? null} printed={prepared.design?.graphs ?? true} />
                 {exam.interpretation && (
                   <div className="rpw-interp">
                     <span>Interpretation</span>
@@ -1308,17 +1309,23 @@ function Section({ title, aside, children }: { title: string; aside?: ReactNode;
 }
 
 /** Whether the examination's graphs print, and how many have arrived. */
-function Graphs({ exam, kept, printed }: { exam: Examination; kept: boolean; printed: boolean }) {
+function Graphs({ exam, kept, note, printed }: { exam: Examination; kept: boolean; note: string | null; printed: boolean }) {
   if (!printed) return exam.graphs ? <p className="rpw-graphs">Graphs are switched off in the report design.</p> : null;
   if (!exam.graphs) return kept ? <p className="rpw-graphs">Graphs are switched off for this examination.</p> : null;
-  if (!kept) return <p className="rpw-graphs">Graphs are switched off for this analyser.</p>;
-  if (!exam.frames) return <p className="rpw-graphs">The analyser named no graph for this examination.</p>;
+  // Switched on for the examination, so a report without them says why.
+  if (!kept || !exam.frames) {
+    return (
+      <p className="rpw-graphs t-warn">
+        <CircleAlert size={13} aria-hidden="true" /> {note ?? 'The analyser named no graph for this examination.'}
+      </p>
+    );
+  }
   const all = exam.pictures >= exam.frames;
   return (
     <p className={`rpw-graphs${all ? ' t-ok' : ' t-warn'}`}>
       {all ? <CircleCheck size={13} aria-hidden="true" /> : <CircleAlert size={13} aria-hidden="true" />}
       {exam.pictures} of {plural(exam.frames, 'graph')} received.
-      {!all && ' The page keeps a frame for each one still to arrive.'}
+      {!all && ` ${note ? `${note} ` : ''}The page keeps a frame for each one still to arrive.`}
     </p>
   );
 }
@@ -1437,6 +1444,8 @@ function Preview({ sheet, loading, error, mayPrint, chosen, stale }: {
   const scroller = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const [natural, setNatural] = useState({ width: 822, height: 1150 });
+  /** The pages as laid out, which an examination longer than one page adds to. */
+  const [drawnPages, setDrawnPages] = useState<number | null>(null);
   const [room, setRoom] = useState(0);
 
   useEffect(() => {
@@ -1457,6 +1466,7 @@ function Preview({ sheet, loading, error, mayPrint, chosen, stale }: {
     const drawn = page ? page.getBoundingClientRect().width : doc.documentElement.scrollWidth;
     if (!drawn) return;
     const width = page ? Math.ceil(drawn) + 28 : drawn;
+    setDrawnPages(doc.querySelectorAll('.sheet').length || null);
     setNatural({ width: Math.max(320, width), height: Math.max(400, doc.documentElement.scrollHeight) });
   }, []);
 
@@ -1469,7 +1479,7 @@ function Preview({ sheet, loading, error, mayPrint, chosen, stale }: {
     <section className="rpw-preview" aria-label="Preview">
       <header>
         <strong>Preview</strong>
-        <span>{loading && sheet ? 'Updating' : sheet ? `${plural(sheet.pages, 'page')}, ${sheet.paper}` : ''}</span>
+        <span>{loading && sheet ? 'Updating' : sheet ? `${plural(drawnPages ?? sheet.pages, 'page')}, ${sheet.paper}` : ''}</span>
       </header>
       {stale && sheet && <p className="rpw-preview-stale">The preview shows the details as last saved.</p>}
       <div className="rpw-preview-scroll" ref={scroller}>

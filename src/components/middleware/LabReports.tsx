@@ -11,7 +11,7 @@ import {
 import { PATIENT_DETAIL_LABELS, type PatientDetail, type ReportTest } from '../../../shared/constants/reportTests';
 import { Facts, Field, Note, Panel, Pick, Switch, when, type SectionProps } from './shared';
 import TextField from '../ui/TextField';
-import { Arrangement, PictureSizes, TextStyles } from './ReportDesignParts';
+import { Arrangement, Margins, PictureSizes, ResultsTable, TextStyles } from './ReportDesignParts';
 
 /**
  * Every transmitted result, as the document the laboratory issues.
@@ -48,6 +48,7 @@ type Reference = {
   sexes: Array<{ key: string; label: string }>;
   ageUnits: Array<{ key: string; label: string }>;
   parameters: Array<{ key: string; label: string; discipline: string }>;
+  analysers: Array<{ key: string; label: string }>;
   formRangeSource: string;
 };
 
@@ -55,7 +56,7 @@ type RangeRow = {
   id: number; analyte: string; sex: string; age_min_days: number | null; age_max_days: number | null;
   age_label: string | null; low: string | null; high: string | null; text_value: string | null;
   unit: string | null; source: string | null; note: string | null; is_active: number;
-  ageBand: string; created_by_name: string | null;
+  ageBand: string; created_by_name: string | null; profile_key: string | null;
 };
 
 /** The patient as a report prints them, and what it is still missing. */
@@ -381,9 +382,9 @@ export default function LabReports({ onError, onNotice }: SectionProps) {
 /* ============================================================================
    Reference ranges
    ----------------------------------------------------------------------------
-   What a printed result is read against. Nothing is assumed: a parameter with
-   no range on file prints a dash, because a number somebody might trust is
-   worse than an honest blank.
+   What a printed result is read against. The published intervals the system
+   ships with are on file from the start, each with its source, and are the
+   laboratory's to change. A parameter with no range on file prints a dash.
    ========================================================================= */
 function ReferenceRanges({ reference, mayEdit, busy, setBusy, onError, onNotice }: {
   reference: Reference | null;
@@ -396,6 +397,8 @@ function ReferenceRanges({ reference, mayEdit, busy, setBusy, onError, onNotice 
   const [rows, setRows] = useState<RangeRow[]>([]);
   const [inherited, setInherited] = useState<Array<{ analyte: string; population: string | null; lower_limit: string | null; upper_limit: string | null; unit: string | null }>>([]);
   const [search, setSearch] = useState('');
+  /** Which analyser's ranges are listed: every one, those for any analyser, or one model's. */
+  const [listed, setListed] = useState('');
   /*
    * The row being changed, or null when the form is adding a new one.
    *
@@ -407,7 +410,7 @@ function ReferenceRanges({ reference, mayEdit, busy, setBusy, onError, onNotice 
    */
   const [editingId, setEditingId] = useState<number | null>(null);
   const EMPTY_RANGE = {
-    analyte: '', sex: 'any', low: '', high: '', textValue: '', unit: '',
+    analyte: '', analyser: '', sex: 'any', low: '', high: '', textValue: '', unit: '',
     ageLabel: '', fromValue: '', fromUnit: 'years' as AgeUnit, toValue: '', toUnit: 'years' as AgeUnit, note: '',
   };
   const [form, setForm] = useState(EMPTY_RANGE);
@@ -460,6 +463,7 @@ function ReferenceRanges({ reference, mayEdit, busy, setBusy, onError, onNotice 
     setEditingId(row.id);
     setForm({
       analyte: row.analyte ?? '',
+      analyser: row.profile_key ?? '',
       sex: row.sex ?? 'any',
       low: row.low ?? '',
       high: row.high ?? '',
@@ -494,7 +498,12 @@ function ReferenceRanges({ reference, mayEdit, busy, setBusy, onError, onNotice 
   }
 
   const needle = search.trim().toUpperCase();
-  const shown = needle ? rows.filter(row => row.analyte.toUpperCase().includes(needle)) : rows;
+  const shown = rows.filter(row => (!needle || row.analyte.toUpperCase().includes(needle))
+    && (!listed || (row.profile_key ?? 'any') === listed));
+  const analysers = reference?.analysers ?? [];
+  const analyserName = (key: string | null) => (key ? analysers.find(item => item.key === key)?.label ?? key : 'Any');
+  /** The analysers that hold ranges of their own, for the list. */
+  const holding = analysers.filter(item => rows.some(row => row.profile_key === item.key));
 
   return (
     <>
@@ -502,10 +511,12 @@ function ReferenceRanges({ reference, mayEdit, busy, setBusy, onError, onNotice 
         title="Reference ranges"
         subtitle={editingId !== null
           ? 'Changing a range. What is saved applies to every report printed from now on; reports already issued are untouched.'
-          : 'What a printed result is read against, chosen by the patient\u2019s age and sex. A parameter with no range prints a dash \u2014 never a number nobody decided on.'}
+          : 'What a printed result is read against, chosen by the patient\u2019s age and sex and by the analyser. A parameter with no range prints a dash.'}
         actions={(
           <>
             <Field label="Find" value={search} onValue={setSearch} placeholder="HGB, sodium" />
+            <Pick label="Analyser" value={listed} onValue={setListed} blank="All ranges"
+              options={[{ key: 'any', label: 'For any analyser' }, ...holding]} />
             {mayEdit && (
               <button className="btn ghost" onClick={() => void loadFormRanges()} disabled={busy === 'seed'}>
                 {busy === 'seed' ? <Loader2 size={13} className="spin" /> : <Download size={13} />} Load the ranges our forms use
@@ -519,6 +530,8 @@ function ReferenceRanges({ reference, mayEdit, busy, setBusy, onError, onNotice 
             <Pick label="Parameter" value={form.analyte} onValue={v => setForm(f => ({ ...f, analyte: v }))}
               options={(reference?.parameters ?? []).map(p => ({ key: p.key, label: `${p.label} (${p.discipline})` }))}
               blank="Choose the parameter" />
+            <Pick label="Analyser" value={form.analyser} onValue={v => setForm(f => ({ ...f, analyser: v }))}
+              options={analysers} blank="Any analyser" />
             <Pick label="Applies to" value={form.sex} onValue={v => setForm(f => ({ ...f, sex: v }))}
               options={reference?.sexes ?? []} />
             <Field label="Low" value={form.low} onValue={v => setForm(f => ({ ...f, low: v }))} placeholder="11.0" />
@@ -562,22 +575,27 @@ function ReferenceRanges({ reference, mayEdit, busy, setBusy, onError, onNotice 
 
         {!shown.length ? (
           <Note tone="warn">
-            No range is on file, which is why every reference column on a printed report reads as a dash. Add the
-            parameters this laboratory reports on, or load the ranges its own result-entry forms already display.
+            {rows.length ? 'No range matches.' : 'No range is on file, so the reference column prints as a dash. Add the parameters this laboratory reports, or load the ranges its own result-entry forms display.'}
           </Note>
         ) : (
           <table className="data-table mw-table">
             <thead>
-              <tr><th>Parameter</th><th>Applies to</th><th>Age</th><th className="num">Low</th><th className="num">High</th><th>Unit</th><th>Source</th><th /></tr>
+              <tr><th>Parameter</th><th>Analyser</th><th>Applies to</th><th>Age</th><th className="num">Low</th><th className="num">High</th><th>Unit</th><th>Source</th><th /></tr>
             </thead>
             <tbody>
               {shown.map(row => (
                 <tr key={row.id} className={row.is_active ? undefined : 'mw-row-off'}>
                   <td><strong>{row.analyte}</strong>{row.note && <span className="mw-sub">{row.note}</span>}</td>
+                  <td>{analyserName(row.profile_key)}</td>
                   <td>{row.sex === 'any' ? 'Anyone' : row.sex === 'male' ? 'Male' : 'Female'}</td>
                   <td>
-                    {row.ageBand ?? describeAgeBand(row.age_min_days, row.age_max_days)}
-                    {row.age_label && <span className="mw-sub">{row.age_label}</span>}
+                    {/* A name that states the ages, such as 18 – 40 years, is said once. */}
+                    {row.age_label && /\d/.test(row.age_label) ? row.age_label : (
+                      <>
+                        {row.ageBand ?? describeAgeBand(row.age_min_days, row.age_max_days)}
+                        {row.age_label && <span className="mw-sub">{row.age_label}</span>}
+                      </>
+                    )}
                   </td>
                   <td className="num">{row.low ?? (row.text_value ? '—' : '')}</td>
                   <td className="num">{row.high ?? ''}</td>
@@ -597,15 +615,21 @@ function ReferenceRanges({ reference, mayEdit, busy, setBusy, onError, onNotice 
         )}
 
         <Note>
-          The most specific range wins: one set for this sex beats one set for anybody, and a narrow age band beats a
-          wide one. A range whose band excludes the patient is not used at all.
+          A range the laboratory set is used before one the system shipped, and one for the analyser before one for any
+          analyser. Among those, a range for the patient’s sex comes before one for anyone, and a narrow age band
+          before a wide one. A range whose band excludes the patient is not used.
+        </Note>
+        <Note>
+          The shipped ranges are published intervals, each with its source beneath the parameter. The laboratory
+          reviews them against its own methods and population before relying on them, and changes any it does not
+          accept. A range changed here is marked as set by the laboratory and is not replaced by an update.
         </Note>
       </Panel>
 
       {inherited.length > 0 && (
         <Panel
           title="Already recorded under Verification & Validation"
-          subtitle="Used for any parameter with no range set above, so nothing is typed twice."
+          subtitle="Used for any parameter the laboratory has set no range for above, before the shipped range."
         >
           <table className="data-table mw-table">
             <thead><tr><th>Parameter</th><th>Population</th><th className="num">Low</th><th className="num">High</th><th>Unit</th></tr></thead>
@@ -700,8 +724,15 @@ function Design({ template, reference, mayDesign, busy, setBusy, onError, onNoti
   /** Asks for the preview again without a change to the design: a result may have changed. */
   const [redraw, setRedraw] = useState(0);
   const logoInput = useRef<HTMLInputElement>(null);
+  /** How each analyser's graphs stand, so one that is switched on here and still missing says why. */
+  const [standing, setStanding] = useState<Array<{ linkId: number; analyser: string; ok: boolean; note: string }>>([]);
 
   useEffect(() => { setDraft(template); }, [template]);
+  useEffect(() => {
+    void apiRead<{ analysers: typeof standing }>('/transmission-reports/graphs', { analysers: [] })
+      .then(answer => setStanding(answer.analysers ?? []))
+      .catch(() => setStanding([]));
+  }, [redraw]);
 
   /*
    * The preview is the design as it stands on screen, saved or not, drawn by
@@ -821,7 +852,6 @@ function Design({ template, reference, mayDesign, busy, setBusy, onError, onNoti
                     <span>Text colour</span>
                     <input type="color" value={draft.textColour} onChange={e => set({ textColour: e.target.value })} />
                   </label>
-                  <Field label="Margin (mm)" type="number" value={String(draft.marginMm)} onValue={v => set({ marginMm: Number(v) || 13 })} />
                   <Field label="Watermark" value={draft.watermark} onValue={v => set({ watermark: v })} placeholder="e.g. COPY" />
                 </div>
               </Panel>
@@ -858,13 +888,16 @@ function Design({ template, reference, mayDesign, busy, setBusy, onError, onNoti
                 </div>
               ))}
               <Note>
-                The design changes how a report looks and nothing about what it says. Values, units and analyser flags
-                always print as they were received.
+                The design changes how a report looks and nothing about what it says. Values and units always print as
+                they were received, with a unit such as 10*3/uL written 10³/µL.
               </Note>
               <Note>
                 The analyser’s graphs print where they are switched on here, for the examination under Tests, and for
-                the analyser on its Analyser Links entry.
+                the analyser under Analyser Links, Graphs.
               </Note>
+              {draft.showGraphs && standing.map(item => (
+                <Note key={item.linkId} tone={item.ok ? undefined : 'warn'}>{item.note.includes(item.analyser) ? item.note : `${item.analyser}: ${item.note}`}</Note>
+              ))}
             </Panel>
           )}
 
@@ -897,6 +930,12 @@ function Design({ template, reference, mayDesign, busy, setBusy, onError, onNoti
                 )}
               >
                 <Arrangement draft={draft} set={set} />
+              </Panel>
+              <Panel title="Margins" subtitle="The space between the edge of the paper and the report.">
+                <Margins draft={draft} set={set} />
+              </Panel>
+              <Panel title="Results table" subtitle="The width and alignment of each column, and the space between columns and rows.">
+                <ResultsTable draft={draft} set={set} />
               </Panel>
               <Panel title="Sizes" subtitle="The pictures on the page.">
                 <PictureSizes draft={draft} set={set} />
