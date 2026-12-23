@@ -1,7 +1,8 @@
 import { ArrowDown, ArrowUp, Bold, Italic, RotateCcw, TextAlignCenter, TextAlignEnd, TextAlignStart, Underline } from 'lucide-react';
 import {
-  ALIGNABLE_PARTS, ALIGNMENTS, ALIGNMENT_LABELS, LAYOUT_PART_LABELS, LAYOUT_SIZES, PLAIN_TEXT_STYLE, TEXT_FONTS,
-  TEXT_PARTS, TEXT_PART_LABELS, TEXT_SIZE_LIMITS, isPlainTextStyle, sizeDefault, textDefaults,
+  ALIGNABLE_PARTS, ALIGNMENTS, ALIGNMENT_LABELS, COLUMN_WIDTH_LIMITS, LAYOUT_PART_LABELS, LAYOUT_SIZES, MARGIN_LABELS,
+  MARGIN_LIMITS, MARGIN_SIDES, PLAIN_TEXT_STYLE, REPORT_COLUMNS, REPORT_COLUMN_LABELS, TABLE_SPACINGS, TEXT_FONTS,
+  TEXT_PARTS, TEXT_PART_LABELS, TEXT_SIZE_LIMITS, isPlainTextStyle, pageMargins, sizeDefault, spacingDefault, textDefaults,
   type AlignablePart, type Alignment, type LayoutPart, type LayoutSize, type ReportLayout, type ReportTemplate,
   type TextPart, type TextStyle,
 } from '../../../shared/constants/labReport';
@@ -219,5 +220,101 @@ export function PictureSizes({ draft, set }: EditorProps) {
         );
       })}
     </div>
+  );
+}
+
+/**
+ * A measurement in millimetres that has a standard value.
+ *
+ * Emptied, it goes back to the standard, which is shown in its place. What is
+ * typed is brought within its limits when the box is left, so a figure half
+ * typed is not corrected under the typist.
+ */
+function Millimetres({ label, value, standard, limits, onValue }: {
+  label: string;
+  value: number | null;
+  standard: string;
+  limits: { min: number; max: number; step: number };
+  onValue: (value: number | null) => void;
+}) {
+  return (
+    <span className="rf-type-size">
+      <input type="number" inputMode="decimal" aria-label={label} min={limits.min} max={limits.max} step={limits.step}
+        value={value ?? ''} placeholder={standard}
+        onChange={event => {
+          const typed = event.target.value;
+          onValue(typed === '' || !Number.isFinite(Number(typed)) ? null : Number(typed));
+        }}
+        onBlur={() => {
+          if (value == null) return;
+          const kept = Math.min(limits.max, Math.max(limits.min, value));
+          if (kept !== value) onValue(kept);
+        }} />
+      <span aria-hidden="true">mm</span>
+    </span>
+  );
+}
+
+export function Margins({ draft, set }: EditorProps) {
+  const { layout } = draft;
+  const standard = pageMargins({ marginMm: draft.marginMm, layout: { ...layout, margins: { top: null, bottom: null, left: null, right: null } } });
+  return (
+    <div className="rf-measures">
+      {MARGIN_SIDES.map(side => (
+        <div key={side} className="rf-measure">
+          <span aria-hidden="true">{MARGIN_LABELS[side]}</span>
+          <Millimetres label={`${MARGIN_LABELS[side]} margin, in millimetres`} value={layout.margins[side]}
+            standard={String(standard[side])} limits={MARGIN_LIMITS}
+            onValue={value => set({ layout: { ...layout, margins: { ...layout.margins, [side]: value } } })} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ResultsTable({ draft, set }: EditorProps) {
+  const { layout } = draft;
+  const setLayout = (patch: Partial<ReportLayout>) => set({ layout: { ...layout, ...patch } });
+  return (
+    <>
+      <ul className="rf-type">
+        {REPORT_COLUMNS.filter(column => draft.columns.includes(column)).map(column => {
+          const label = REPORT_COLUMN_LABELS[column];
+          const named = label.toLowerCase();
+          return (
+            <li key={column}>
+              <div className="rf-type-head"><strong>{label}</strong></div>
+              <div className="rf-type-controls">
+                <Millimetres label={`Width of the ${named} column, in millimetres`} value={layout.columnWidths[column]}
+                  standard="Auto" limits={COLUMN_WIDTH_LIMITS}
+                  onValue={value => setLayout({ columnWidths: { ...layout.columnWidths, [column]: value } })} />
+                <span className="rf-toggles" role="group" aria-label={`Alignment of the ${named} column`}>
+                  {ALIGNMENTS.map(alignment => {
+                    const Icon = ALIGN_ICONS[alignment];
+                    return (
+                      <button key={alignment} type="button" className="rf-toggle" title={ALIGNMENT_LABELS[alignment]}
+                        aria-label={ALIGNMENT_LABELS[alignment]} aria-pressed={layout.columnAlign[column] === alignment}
+                        onClick={() => setLayout({ columnAlign: { ...layout.columnAlign, [column]: alignment } })}>
+                        <Icon size={13} aria-hidden="true" />
+                      </button>
+                    );
+                  })}
+                </span>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="rf-measures">
+        {TABLE_SPACINGS.map(item => (
+          <div key={item.key} className="rf-measure">
+            <span aria-hidden="true">{item.label}</span>
+            <Millimetres label={`${item.label}, in millimetres`} value={layout.spacing[item.key]}
+              standard={String(spacingDefault(item.key, draft.density))} limits={item}
+              onValue={value => setLayout({ spacing: { ...layout.spacing, [item.key]: value } })} />
+          </div>
+        ))}
+      </div>
+    </>
   );
 }

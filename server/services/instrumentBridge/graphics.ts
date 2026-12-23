@@ -216,16 +216,19 @@ function travelsToMother(db: DB, getDb: DbGetter, messageId: number): boolean {
 /**
  * Note the graphs a newly recorded transmission names.
  *
- * Called by the bridge straight after the transmission is stored. A link whose
- * graphs are switched off keeps nothing: the report then leaves the graph
- * space to the results, as it does for an analyser that draws no graphs.
+ * Called by the bridge straight after the transmission is stored. The names are
+ * noted whatever the link's setting, so that a report can say why its graphs
+ * are missing and the pictures can be collected when somebody switches graphs
+ * on or enters the folder afterwards. Pictures are kept only for a link whose
+ * graphs are switched on.
  */
 export function noteGraphs(getDb: DbGetter, messageId: number, linkId: number | null, raw: string): void {
   if (!messageId) return;
   try {
     const db = getDb();
-    if (!linkGraphSettings(db, linkId).enabled) return;
-    const named = graphsNamedIn(raw, linkKindOf(db, linkId));
+    const { enabled } = linkGraphSettings(db, linkId);
+    const named = graphsNamedIn(raw, linkKindOf(db, linkId))
+      .map(graph => (enabled ? graph : { ...graph, image: null, mimeType: null }));
     if (!named.length) return;
 
     const insert = db.prepare(`INSERT OR IGNORE INTO instrument_message_graphics
@@ -241,7 +244,7 @@ export function noteGraphs(getDb: DbGetter, messageId: number, linkId: number | 
           WHERE instrument_message_id = ? AND state = 'received'`).run(messageId);
     }
     // The picture is normally already on disk; look now rather than at the next sweep.
-    void collect(getDb, messageId);
+    if (enabled) void collect(getDb, messageId);
   } catch { /* the result is stored; its graphs are the lesser half */ }
 }
 
@@ -376,8 +379,10 @@ async function collect(getDb: DbGetter, messageId?: number): Promise<void> {
     waiting = db.prepare(`SELECT g.id, g.instrument_message_id, g.reference, g.created_at, m.link_id
         FROM instrument_message_graphics g
         JOIN instrument_messages m ON m.id = g.instrument_message_id
-        WHERE g.state = 'waiting' ${messageId ? 'AND g.instrument_message_id = ?' : ''}
-        ORDER BY g.id LIMIT ?`).all(...(messageId ? [messageId, BATCH] : [BATCH])) as any[];
+        JOIN instrument_links l ON l.id = m.link_id
+        WHERE g.state = 'waiting' AND l.graphs_enabled = 1 AND TRIM(IFNULL(l.graph_folder, '')) <> ''
+          ${messageId ? 'AND g.instrument_message_id = ?' : ''}
+        ORDER BY g.id DESC LIMIT ?`).all(...(messageId ? [messageId, BATCH] : [BATCH])) as any[];
   } catch { return; }
 
   for (const row of waiting) {
@@ -386,9 +391,7 @@ async function collect(getDb: DbGetter, messageId?: number): Promise<void> {
     const expired = Number.isFinite(age) && age > GRAPH_WAIT_MS;
 
     let look: Look;
-    if (!settings.enabled) look = { state: 'refused', note: 'Graphs were switched off for this analyser.' };
-    else if (!settings.folder) look = { state: 'waiting', note: 'No pictures folder is set for this analyser.' };
-    else if (!row.reference) look = { state: 'refused', note: 'The analyser named no picture file.' };
+    if (!row.reference) look = { state: 'refused', note: 'The analyser named no picture file.' };
     else look = await lookFor(settings.folder, String(row.reference));
 
     try {
@@ -495,10 +498,108 @@ export function lookAgain(db: DB, linkId: number): number {
   try {
     return Number(db.prepare(`UPDATE instrument_message_graphics
         SET state = 'waiting', attempts = 0, note = NULL, created_at = CURRENT_TIMESTAMP
-        WHERE state = 'not_found' AND instrument_message_id IN (
+        WHERE (state = 'not_found' OR (state = 'refused' AND note = 'Graphs were switched off for this analyser.'))
+          AND instrument_message_id IN (
           SELECT id FROM instrument_messages WHERE link_id = ? AND received_at >= datetime('now', '-1 day'))`)
       .run(linkId).changes ?? 0);
   } catch { return 0; }
+}
+
+/* ============================================================================
+   Graphs for a report about to be read or printed
+   ========================================================================= */
+
+/** How long a report waits for its pictures. A folder on a computer that is away answers slowly. */
+const REPORT_WAIT_MS = 2_000;
+/** How long before a picture that was not there is looked for again. */
+const LOOK_AGAIN_MS = 30_000;
+const looked = new Map<number, number>();
+
+/**
+ * Collect what this transmission's graphs still lack, before its report is
+ * drawn: names not noted because the result came before graphs were switched
+ * on, and pictures that were not in the folder when they were last looked for.
+ * Never fails and never holds a report for more than two seconds.
+ */
+export async function graphsForReport(getDb: DbGetter, messageId: number): Promise<void> {
+  try {
+    const db = getDb();
+    const row = db.prepare('SELECT link_id, raw_message FROM instrument_messages WHERE id = ?').get(messageId) as any;
+    if (!row?.link_id) return;
+    const settings = linkGraphSettings(db, row.link_id);
+    if (!settings.enabled) return;
+    const held = graphsFor(db, messageId);
+    if (!held.length) noteGraphs(getDb, messageId, Number(row.link_id), String(row.raw_message ?? ''));
+    else if (held.every(graph => graph.state === 'received') || !settings.folder) return;
+    const last = looked.get(messageId) ?? 0;
+    if (Date.now() - last < LOOK_AGAIN_MS) return;
+    if (looked.size > 500) looked.clear();
+    looked.set(messageId, Date.now());
+    db.prepare(`UPDATE instrument_message_graphics SET state = 'waiting'
+        WHERE instrument_message_id = ? AND reference IS NOT NULL
+          AND (state = 'not_found' OR (state = 'refused' AND note = 'Graphs were switched off for this analyser.'))`).run(messageId);
+    let clock: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      collect(getDb, messageId),
+      new Promise<void>(resolve => { clock = setTimeout(resolve, REPORT_WAIT_MS); }),
+    ]);
+    clearTimeout(clock);
+  } catch { /* the report prints with the pictures it has */ }
+}
+
+export interface GraphStanding {
+  linkId: number;
+  analyser: string;
+  /** Whether every graph named is held. */
+  ok: boolean;
+  /** What stands in the way and where it is put right, or that nothing does. */
+  note: string;
+}
+
+const LINK_SCREEN = 'Analyser Links';
+
+/** Why a transmission's graphs are not all held, or null where they are. */
+function missingGraphs(settings: { enabled: boolean; folder: string }, analyser: string, held: KeptGraph[], named: number): string | null {
+  if (!named) return `${analyser} named no graph in this result. Set the analyser to send its graphs with each result.`;
+  if (!settings.enabled) {
+    return `Graphs are switched off for ${analyser}. Switch them on under ${LINK_SCREEN}, Graphs, and enter the folder the analyser saves its pictures in.`;
+  }
+  const lacking = held.filter(graph => graph.state !== 'received');
+  if (!lacking.length) return null;
+  if (!settings.folder) return `No pictures folder is set for ${analyser}. Enter it under ${LINK_SCREEN}, Graphs.`;
+  return lacking[0].note ?? `${lacking.length} of ${held.length} pictures have not arrived from ${analyser}.`;
+}
+
+/** Why this transmission's graphs are not all held, or null where they are. */
+export function graphsStanding(db: DB, messageId: number): string | null {
+  try {
+    const row = db.prepare(`SELECT m.link_id, m.raw_message, l.name FROM instrument_messages m
+        LEFT JOIN instrument_links l ON l.id = m.link_id WHERE m.id = ?`).get(messageId) as any;
+    if (!row) return null;
+    const held = graphsFor(db, messageId);
+    if (!row.link_id) return held.length ? null : 'The site that sent this result sent no graphs with it.';
+    const named = held.length || graphsNamedIn(String(row.raw_message ?? ''), linkKindOf(db, row.link_id)).length;
+    return missingGraphs(linkGraphSettings(db, row.link_id), String(row.name ?? 'the analyser'), held, named);
+  } catch { return null; }
+}
+
+/** How graphs stand for each analyser that names them, judged on its latest result. */
+export function graphsByAnalyser(db: DB): GraphStanding[] {
+  try {
+    const links = db.prepare('SELECT id, name, graphs_enabled FROM instrument_links WHERE is_active = 1 ORDER BY name').all() as any[];
+    const latest = db.prepare(`SELECT id, raw_message FROM instrument_messages
+        WHERE link_id = ? AND result_count > 0 AND IFNULL(kind, '') <> 'control' ORDER BY id DESC LIMIT 1`);
+    return links.flatMap(link => {
+      const message = latest.get(link.id) as any;
+      const held = message ? graphsFor(db, Number(message.id)) : [];
+      const named = held.length || (message ? graphsNamedIn(String(message.raw_message ?? ''), linkKindOf(db, link.id)).length : 0);
+      // An analyser that draws no graphs, with graphs never asked of it, has nothing to say here.
+      if (!named && !link.graphs_enabled) return [];
+      const note = !message ? 'No result has been received yet.'
+        : missingGraphs(linkGraphSettings(db, link.id), String(link.name), held, named);
+      return [{ linkId: Number(link.id), analyser: String(link.name), ok: note === null, note: note ?? 'The graphs of its latest result were received.' }];
+    });
+  } catch { return []; }
 }
 
 /**

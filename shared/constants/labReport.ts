@@ -86,6 +86,7 @@ export interface ReportTemplate {
   font: FontChoice;
   paper: PaperSize;
   density: Density;
+  /** The margin of a side the layout sets none for. */
   marginMm: number;
   columns: ReportColumn[];
   showLogo: boolean;
@@ -189,6 +190,10 @@ export const REPORT_SWITCHES: Array<{ key: ReportSwitch; label: string; group: S
    Nine parts of the report, each with its own typeface, size, colour and
    emphasis. A value left blank keeps the design's own, so a report nobody has
    styled prints exactly as designed, and a part can always be put back.
+
+   The design's own sizes are those of a clinical document read on a ward: the
+   results and the patient at 9 points or more, nothing that carries meaning
+   below 7.5, and every colour dark enough on white to survive a photocopy.
    ========================================================================= */
 export const TEXT_PARTS = [
   'labName', 'address', 'reportTitle', 'examHeading', 'patient', 'results', 'remarks', 'signature', 'footer',
@@ -255,17 +260,17 @@ export function textDefaults(
   const letterhead = template.headerStyle === 'letterhead';
   switch (part) {
     case 'labName': return {
-      size: letterhead ? 14.25 : 11.25, bold: true,
+      size: letterhead ? 16 : 13, bold: true,
       colour: letterhead ? template.accentColour : template.headerStyle === 'banded' ? '#ffffff' : template.textColour,
     };
-    case 'address': return { size: 7.125, bold: false, colour: template.headerStyle === 'banded' ? '#ffffff' : '#4b5563' };
-    case 'reportTitle': return { size: 7.125, bold: true, colour: '#4b5563' };
-    case 'examHeading': return { size: 10.875, bold: true, colour: template.accentColour };
-    case 'patient': return { size: 7.5, bold: true, colour: '#111827' };
-    case 'results': return { size: 7.875, bold: false, colour: template.textColour };
-    case 'remarks': return { size: 7.125, bold: false, colour: '#1f2937' };
-    case 'signature': return { size: 7.875, bold: true, colour: '#111827' };
-    case 'footer': return { size: 6.375, bold: false, colour: '#4b5563' };
+    case 'address': return { size: 8.5, bold: false, colour: template.headerStyle === 'banded' ? '#ffffff' : '#374151' };
+    case 'reportTitle': return { size: 9, bold: true, colour: '#374151' };
+    case 'examHeading': return { size: 12, bold: true, colour: template.accentColour };
+    case 'patient': return { size: 9, bold: true, colour: '#111827' };
+    case 'results': return { size: 9.5, bold: false, colour: template.textColour };
+    case 'remarks': return { size: 9, bold: false, colour: '#1f2937' };
+    case 'signature': return { size: 9.5, bold: true, colour: '#111827' };
+    case 'footer': return { size: 8, bold: false, colour: '#374151' };
   }
 }
 
@@ -351,18 +356,75 @@ export const LAYOUT_SIZES = [
 ] as const;
 export type LayoutSize = (typeof LAYOUT_SIZES)[number]['key'];
 
+/** The page margins, each set on its own, in millimetres. */
+export const MARGIN_SIDES = ['top', 'bottom', 'left', 'right'] as const;
+export type MarginSide = (typeof MARGIN_SIDES)[number];
+
+export const MARGIN_LABELS: Record<MarginSide, string> = { top: 'Top', bottom: 'Bottom', left: 'Left', right: 'Right' };
+
+/** Below 4 mm most printers cannot reach the paper, and the edge of the report is cut off. */
+export const MARGIN_LIMITS = { min: 4, max: 40, step: 0.5 } as const;
+
+/** What a margin is until it is set. */
+export const DEFAULT_MARGIN_MM = 10;
+
+/** The margin every design carried before its sides could be set. Read as the standard margin. */
+const FORMER_MARGIN_MM = 13;
+
+/** The width a column of the results table may be given, in millimetres. */
+export const COLUMN_WIDTH_LIMITS = { min: 8, max: 90, step: 1 } as const;
+
+/** Where each column's content sits until it is set. The heading follows its column. */
+export const DEFAULT_COLUMN_ALIGNMENT: Record<ReportColumn, Alignment> = {
+  parameter: 'left', result: 'right', flag: 'center', unit: 'left', reference: 'left', method: 'left',
+};
+
+/** The spaces of the results table, in millimetres. */
+export const TABLE_SPACINGS = [
+  { key: 'row', label: 'Space between rows', min: 0, max: 5, step: 0.1 },
+  { key: 'column', label: 'Space between columns', min: 0, max: 14, step: 0.5 },
+] as const;
+export type TableSpacing = (typeof TABLE_SPACINGS)[number]['key'];
+
 export interface ReportLayout {
   order: LayoutPart[];
   align: Record<AlignablePart, Alignment>;
   /** Null keeps the design's size. */
   sizes: Record<LayoutSize, number | null>;
+  /** Null keeps the standard margin. */
+  margins: Record<MarginSide, number | null>;
+  /** The width of each column of the results table. Null fits the column to its content. */
+  columnWidths: Record<ReportColumn, number | null>;
+  columnAlign: Record<ReportColumn, Alignment>;
+  /** Null keeps the design's spacing, which closes up on a long examination. */
+  spacing: Record<TableSpacing, number | null>;
 }
+
+const blank = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.map(key => [key, null])) as Record<K, null>;
 
 export const DEFAULT_LAYOUT: ReportLayout = {
   order: [...LAYOUT_PARTS],
   align: { ...DEFAULT_ALIGNMENT },
   sizes: { crest: null, barcode: null, qr: null, graphs: null, signature: null },
+  margins: blank(MARGIN_SIDES),
+  columnWidths: blank(REPORT_COLUMNS),
+  columnAlign: { ...DEFAULT_COLUMN_ALIGNMENT },
+  spacing: { row: null, column: null },
 };
+
+/** The page margins a design prints with. */
+export function pageMargins(template: Pick<ReportTemplate, 'marginMm' | 'layout'>): Record<MarginSide, number> {
+  const held = Number(template.marginMm);
+  const standard = Number.isFinite(held) && held > 0 && held !== FORMER_MARGIN_MM
+    ? Math.min(MARGIN_LIMITS.max, Math.max(MARGIN_LIMITS.min, held)) : DEFAULT_MARGIN_MM;
+  return Object.fromEntries(MARGIN_SIDES.map(side => [side, template.layout.margins[side] ?? standard])) as Record<MarginSide, number>;
+}
+
+/** The design's own spacing between rows and between columns, before either is set. */
+export function spacingDefault(key: TableSpacing, density: Density): number {
+  if (key === 'column') return 3.6;
+  return density === 'compact' ? 1 : 1.8;
+}
 
 /** A picture's size before it is set. The crest follows the heading's style. */
 export function sizeDefault(key: LayoutSize, headerStyle: HeaderStyle): number {
@@ -408,7 +470,27 @@ export function normaliseLayout(value: unknown): ReportLayout {
       ? Math.min(size.max, Math.max(size.min, Math.round(number * 2) / 2)) : null];
   })) as Record<LayoutSize, number | null>;
 
-  return { order, align, sizes };
+  const part = (name: string) => (layout[name] && typeof layout[name] === 'object' ? layout[name] : {}) as Record<string, unknown>;
+  const measure = (raw: unknown, limits: { min: number; max: number }): number | null => {
+    const number = Number(raw);
+    return raw != null && raw !== '' && Number.isFinite(number)
+      ? Math.round(Math.min(limits.max, Math.max(limits.min, number)) * 10) / 10 : null;
+  };
+  const marginsGiven = part('margins');
+  const widthsGiven = part('columnWidths');
+  const columnAlignGiven = part('columnAlign');
+  const spacingGiven = part('spacing');
+
+  return {
+    order, align, sizes,
+    margins: Object.fromEntries(MARGIN_SIDES.map(side => [side, measure(marginsGiven[side], MARGIN_LIMITS)])) as ReportLayout['margins'],
+    columnWidths: Object.fromEntries(REPORT_COLUMNS.map(column => [column,
+      measure(widthsGiven[column], COLUMN_WIDTH_LIMITS)])) as ReportLayout['columnWidths'],
+    columnAlign: Object.fromEntries(REPORT_COLUMNS.map(column => [column,
+      (ALIGNMENTS as readonly string[]).includes(String(columnAlignGiven[column]))
+        ? columnAlignGiven[column] : DEFAULT_COLUMN_ALIGNMENT[column]])) as ReportLayout['columnAlign'],
+    spacing: Object.fromEntries(TABLE_SPACINGS.map(item => [item.key, measure(spacingGiven[item.key], item)])) as ReportLayout['spacing'],
+  };
 }
 
 /**
@@ -434,7 +516,7 @@ export const DEFAULT_TEMPLATE: ReportTemplate = {
   font: 'sans',
   paper: 'A4',
   density: 'comfortable',
-  marginMm: 13,
+  marginMm: DEFAULT_MARGIN_MM,
   columns: ['parameter', 'result', 'flag', 'unit', 'reference'],
   showLogo: true,
   showFlagLegend: true,
@@ -604,6 +686,10 @@ export interface ReferenceRange {
   source: string | null;
   note: string | null;
   isActive?: boolean;
+  /** The analyser it was set for, by profile. Null applies to every analyser. */
+  analyser?: string | null;
+  /** Came with the system, and not yet changed by the laboratory. */
+  shipped?: boolean;
 }
 
 /** Whole days between a birth date and the day the sample was run. */
@@ -625,8 +711,27 @@ export function ageInDays(birthDate: string | null | undefined, on: string | nul
  *
  * Where the patient's age or sex is unknown — the transmission carried none —
  * only ranges that ask for neither are eligible, for the same reason.
+ *
+ * What the laboratory set comes before what the system shipped, and within
+ * each, a range for the analyser that produced the result comes before one for
+ * any analyser. A range for another analyser is never used.
  */
 export function pickRange(
+  ranges: ReferenceRange[],
+  patient: { sex?: string | null; ageDays?: number | null },
+  analyser?: string | null,
+): ReferenceRange | null {
+  const eligible = ranges.filter(range => !range.analyser || range.analyser === analyser);
+  for (const shipped of [false, true]) {
+    for (const named of [true, false]) {
+      const found = bestFit(eligible.filter(range => Boolean(range.shipped) === shipped && Boolean(range.analyser) === named), patient);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function bestFit(
   ranges: ReferenceRange[],
   patient: { sex?: string | null; ageDays?: number | null },
 ): ReferenceRange | null {

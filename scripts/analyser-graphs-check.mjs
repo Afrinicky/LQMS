@@ -11,7 +11,8 @@
  *      ASTM value) is read without any folder.
  *   3. A reference can only ever name a file inside the link's folder: a path
  *      the analyser puts in front of the file name is dropped.
- *   4. A link whose graphs are switched off keeps nothing.
+ *   4. A link whose graphs are switched off keeps no picture, and notes what was
+ *      named, so that switching them on finds it.
  *   5. A picture already on disk is kept at once, from the date folder or the
  *      folder itself.
  *   6. A picture still being written is waited for, and kept once complete.
@@ -172,7 +173,9 @@ console.log('\nKeeping the pictures');
 console.log('\nWhat is not kept');
 {
   const off = await receive(transmission('S4001'), linkOff);
-  check('a link whose graphs are off keeps nothing', rowsOf(off).length === 0);
+  const named = rowsOf(off);
+  check('a link whose graphs are off keeps no picture', named.every(row => !row.image && row.state !== 'received'));
+  check('and notes what the analyser named', named.length === 4, String(named.length));
 
   fs.writeFileSync(path.join(folder, '20260923', '2026_09_23_07_42_S5001_WDF.PNG'), 'this is a text file and nothing else at all');
   const id = await receive(transmission('S5001'), linkOn);

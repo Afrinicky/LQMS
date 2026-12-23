@@ -37,21 +37,22 @@ import { audit } from '../services/auditService.js';
 import { buildWorkbook, sendWorkbook } from '../utils/xlsxRegister.js';
 import { buildDocxFromHtml } from '../utils/documentBuild.js';
 import {
-  REPORT_HEADERS, collectReport, loadTemplate, registeredFacility, renderReportDocument, reportFilename, reportRows,
+  REPORT_HEADERS, collectReport, signedSections, loadTemplate, registeredFacility, renderReportDocument, reportFilename, reportRows,
   templateFromRow,
 } from '../services/labReport.js';
 import {
-  AGE_UNITS, DEFAULT_TEMPLATE, DENSITIES, FONT_CHOICES, HEADER_STYLES, HEADER_STYLE_LABELS,
+  AGE_UNITS, DEFAULT_MARGIN_MM, DEFAULT_TEMPLATE, DENSITIES, MARGIN_LIMITS, FONT_CHOICES, HEADER_STYLES, HEADER_STYLE_LABELS,
   PAPER_SIZES, RANGE_SEXES, RANGE_SEX_LABELS, REPORT_COLUMNS, REPORT_COLUMN_LABELS,
   REQUIRED_COLUMNS, DENSITY_LABELS, describeAgeBand, normaliseLayout, normaliseTextStyles,
   type ReportColumn,
 } from '../../shared/constants/labReport.js';
-import { ANALYTE_DICTIONARY } from '../../shared/constants/formIntelligence.js';
-import { FORM_RANGE_SOURCE, rangeKey, seedFormRanges } from '../services/resultFiller/referenceRanges.js';
+import { FORM_RANGE_SOURCE, LABORATORY_MARK, SHIPPED_MARK, rangeKey, seedFormRanges } from '../services/resultFiller/referenceRanges.js';
 import {
   calculatedChoices, createTest, loadTests, parameterChoices, removeTest, testById, testPayload, updateTest,
 } from '../services/reportTests.js';
+import { allModels } from '../services/instrumentModels.js';
 import { describeMissing, detailsPayload, saveKeptDetails } from '../services/reportPatients.js';
+import { graphsByAnalyser, graphsForReport, graphsStanding } from '../services/instrumentBridge/graphics.js';
 import { ensureQrForEntity } from '../services/qrService.js';
 import {
   AUTHORISE_ACTION, authoriseReport, lastWithdrawal, mayAuthorise, noSignatureMessage, reportComments,
@@ -197,13 +198,12 @@ function patientAnswer(report: NonNullable<ReturnType<typeof collectReport>>) {
 }
 
 /**
- * One report as the print window shows it. Each examination is listed once,
- * however many pages it takes, with its comment, its interpretation and how
- * many of its graphs have arrived.
+ * One report as the print window shows it: each examination with its comment,
+ * its interpretation and how many of its graphs have arrived.
  */
 function prepared(db: any, report: NonNullable<ReturnType<typeof collectReport>>) {
   const examinations: Array<{
-    testCode: string; name: string; other: boolean; pages: number; rows: number;
+    testCode: string; name: string; rows: number;
     interpretation: string | null; graphs: boolean; frames: number; pictures: number;
     comment: { text: string; writtenBy: string | null; writtenAt: string | null } | null;
   }> = [];
@@ -212,13 +212,12 @@ function prepared(db: any, report: NonNullable<ReturnType<typeof collectReport>>
     if (!entry) {
       const comment = report.comments[section.testCode] ?? null;
       entry = {
-        testCode: section.testCode, name: section.name, other: section.other, pages: 0, rows: 0,
+        testCode: section.testCode, name: section.name, rows: 0,
         interpretation: section.interpretation, graphs: section.graphs, frames: 0, pictures: 0,
         comment: comment ? { text: comment.text, writtenBy: comment.writtenBy, writtenAt: comment.writtenAt } : null,
       };
       examinations.push(entry);
     }
-    entry.pages += 1;
     entry.rows += section.rows.length;
     entry.frames += section.frames.length;
     entry.pictures += section.frames.filter(frame => frame.image).length;
@@ -236,6 +235,8 @@ function prepared(db: any, report: NonNullable<ReturnType<typeof collectReport>>
       sources: report.specimen.sources,
     },
     graphsKept: report.graphsKept,
+    // Why graphs that should print are missing, and where that is put right.
+    graphsNote: graphsStanding(db, report.id),
     examinations,
     release: report.release ? { ...report.release, signature: null } : null,
     withdrawal: lastWithdrawal(db, report.id),
@@ -248,6 +249,14 @@ function prepared(db: any, report: NonNullable<ReturnType<typeof collectReport>>
       };
     })(),
   };
+}
+
+/** The analysers a range may be set for: every model known here that is a particular one. */
+function analyserChoices(): Array<{ key: string; label: string }> {
+  return allModels()
+    .filter(model => !model.key.startsWith('generic_'))
+    .map(model => ({ key: model.key, label: model.label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 }
 
 export function transmissionReportRoutes() {
@@ -301,6 +310,11 @@ export function transmissionReportRoutes() {
     res.json({ total, rows, sources });
   });
 
+  /* Which analysers' graphs reach the report, and what stands in the way of the rest. */
+  router.get('/graphs', requirePermission(F, 'view'), (_req, res) => {
+    res.json({ analysers: graphsByAnalyser(getDb()) });
+  });
+
   /* The vocabulary and the template, for the designer. */
   router.get('/reference', requirePermission(F, 'view'), (_req, res) => {
     res.json({
@@ -311,7 +325,8 @@ export function transmissionReportRoutes() {
       columns: REPORT_COLUMNS.map(key => ({ key, label: REPORT_COLUMN_LABELS[key], required: REQUIRED_COLUMNS.includes(key) })),
       sexes: RANGE_SEXES.map(key => ({ key, label: RANGE_SEX_LABELS[key] })),
       ageUnits: AGE_UNITS.map(unit => ({ key: unit.key, label: unit.label })),
-      parameters: ANALYTE_DICTIONARY.map(entry => ({ key: entry.canonical, label: entry.canonical, discipline: entry.discipline })),
+      parameters: parameterChoices(),
+      analysers: analyserChoices(),
       formRangeSource: FORM_RANGE_SOURCE,
     });
   });
@@ -350,7 +365,7 @@ export function transmissionReportRoutes() {
       font: oneOf(body?.font, FONT_CHOICES.map(f => f.key) as unknown as readonly string[], 'sans'),
       paper: oneOf(body?.paper, PAPER_SIZES, 'A4'),
       density: oneOf(body?.density, DENSITIES, 'comfortable'),
-      marginMm: Math.min(30, Math.max(5, Number(body?.marginMm ?? 13) || 13)),
+      marginMm: Math.min(MARGIN_LIMITS.max, Math.max(MARGIN_LIMITS.min, Number(body?.marginMm) || DEFAULT_MARGIN_MM)),
       columns: JSON.stringify(columns),
       showLogo: body?.showLogo === false ? 0 : 1,
       showFlagLegend: body?.showFlagLegend === false ? 0 : 1,
@@ -467,9 +482,10 @@ export function transmissionReportRoutes() {
    * shows each change as it is made. Nothing is stored, and as the design is
    * being judged rather than a report issued, it is not recorded as a print.
    */
-  router.post('/templates/preview', requirePermission(F, 'print'), (req, res) => {
+  router.post('/templates/preview', requirePermission(F, 'print'), async (req, res) => {
     const db = getDb();
     const id = Number(req.body?.id);
+    if (Number.isInteger(id) && id > 0) await graphsForReport(getDb, id);
     const report = Number.isInteger(id) && id > 0 ? collectReport(db, id) : null;
     if (!report) return res.status(404).send('That transmission is not on the record.');
     const saved = loadTemplate(db, text(req.body?.template?.templateCode, 40));
@@ -488,8 +504,8 @@ export function transmissionReportRoutes() {
      ----------------------------------------------------------------------
      Which parameters make up each examination, in print order, and which
      calculated parameters are reported with it. Each prints on a page of
-     its own; a parameter no examination claims prints under "Other
-     examinations". Everyone who reads reports may see the register; only
+     its own; a parameter no examination claims prints under the heading of
+     its discipline. Everyone who reads reports may see the register; only
      those who may change the report's design may change it.
      ====================================================================== */
   router.get('/tests', requirePermission(F, 'view'), (_req, res) => {
@@ -543,15 +559,17 @@ export function transmissionReportRoutes() {
   /* ======================================================================
      Reference ranges
      ----------------------------------------------------------------------
-     What a printed result is read against. A range is the laboratory's own
-     clinical decision, so none is assumed: a parameter with no range on file
-     prints a dash rather than a number somebody might trust.
+     What a printed result is read against. Published intervals are on file
+     from the start, each marked as shipped and carrying its source, and the
+     laboratory changes, removes or adds to them. A parameter with no range on
+     file prints a dash rather than a number nobody decided on.
      ====================================================================== */
   router.get('/ranges', requirePermission(F, 'view'), (_req, res) => {
     const db = getDb();
     const rows = db.prepare(`SELECT r.*, u.username AS created_by_name
         FROM rf_reference_ranges r LEFT JOIN users u ON u.id = r.created_by
-        ORDER BY r.analyte, r.sex, r.age_min_days`).all() as any[];
+        WHERE r.superseded_at IS NULL
+        ORDER BY r.analyte, IFNULL(r.profile_key, ''), r.sex, r.age_min_days`).all() as any[];
 
     // What the verification module already holds, so a laboratory can see that
     // a parameter is covered from there rather than thinking it has none.
@@ -585,9 +603,10 @@ export function transmissionReportRoutes() {
       ageLabel: text(body?.ageLabel, 60),
       low: text(body?.low, 24),
       high: text(body?.high, 24),
-      textValue: text(body?.textValue, 60),
+      textValue: text(body?.textValue, 160),
       unit: text(body?.unit, 24),
-      note: text(body?.note, 200),
+      note: text(body?.note, 300),
+      analyser: text(body?.analyser, 60),
     };
   }
 
@@ -602,11 +621,11 @@ export function transmissionReportRoutes() {
       return res.status(400).json({ error: 'The age band ends before it begins.' });
     }
     const inserted = db.prepare(`INSERT INTO rf_reference_ranges
-        (analyte, analyte_key, sex, age_min_days, age_max_days, age_label, low, high, text_value, unit, source, note, created_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        (analyte, analyte_key, sex, age_min_days, age_max_days, age_label, low, high, text_value, unit, source, note, profile_key, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(payload.analyte, rangeKey(payload.analyte), payload.sex, payload.ageMinDays, payload.ageMaxDays,
         payload.ageLabel, payload.low, payload.high, payload.textValue, payload.unit,
-        text(req.body?.source, 80) ?? 'Set by the laboratory', payload.note, req.user!.id);
+        text(req.body?.source, 80) ?? LABORATORY_MARK, payload.note, payload.analyser, req.user!.id);
     audit(req, { action: 'create', entity: 'rf_reference_ranges', entityId: Number(inserted.lastInsertRowid), newValue: payload });
     res.status(201).json({ id: Number(inserted.lastInsertRowid) });
   });
@@ -615,13 +634,14 @@ export function transmissionReportRoutes() {
     const db = getDb();
     const before = db.prepare('SELECT * FROM rf_reference_ranges WHERE id = ?').get(req.params.id) as any;
     if (!before) return res.status(404).json({ error: 'That range is not on the register.' });
-    const payload = rangePayload({ ...before, analyte: before.analyte, ...req.body });
+    const payload = rangePayload({ ...before, analyte: before.analyte, analyser: before.profile_key, ...req.body });
     if (!payload.analyte) return res.status(400).json({ error: 'Say which parameter the range is for.' });
     db.prepare(`UPDATE rf_reference_ranges SET analyte = ?, analyte_key = ?, sex = ?, age_min_days = ?,
         age_max_days = ?, age_label = ?, low = ?, high = ?, text_value = ?, unit = ?, note = ?,
-        is_active = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+        profile_key = ?, source = ?, is_active = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
       .run(payload.analyte, rangeKey(payload.analyte), payload.sex, payload.ageMinDays, payload.ageMaxDays,
         payload.ageLabel, payload.low, payload.high, payload.textValue, payload.unit, payload.note,
+        payload.analyser, before.source === SHIPPED_MARK ? LABORATORY_MARK : before.source,
         req.body?.isActive === false ? 0 : 1, req.user!.id, before.id);
     audit(req, { action: 'update', entity: 'rf_reference_ranges', entityId: before.id, oldValue: { analyte: before.analyte, low: before.low, high: before.high }, newValue: payload });
     res.json({ ok: true });
@@ -764,6 +784,7 @@ export function transmissionReportRoutes() {
       const page = pageDetails(req.body);
       const release = authoriseReport(req, db, report.id, {
         lis: page.lis, specimen: page.specimen, requestedBy: null, confirmedExtremes: page.confirmedExtremes,
+        sections: signedSections(report),
       });
       res.status(201).json({ release: { ...release, signature: undefined } });
     } catch (error) {
@@ -807,16 +828,18 @@ export function transmissionReportRoutes() {
    * examination with its interpretation, comment and graphs, and the
    * authorisation the report carries or last carried.
    */
-  router.post('/:id/prepare', numericOnly, requirePermission(F, 'view'), (req, res) => {
+  router.post('/:id/prepare', numericOnly, requirePermission(F, 'view'), async (req, res) => {
     const db = getDb();
+    await graphsForReport(getDb, Number(req.params.id));
     const report = collectReport(db, Number(req.params.id), pageDetails(req.body));
     if (!report) return res.status(404).json({ error: 'That transmission is not on the record.' });
     res.json(prepared(db, report));
   });
 
   /** The report as a page: the viewer embeds it, and the browser prints it. */
-  router.get('/:id/print', numericOnly, requirePermission(F, 'print'), (req, res) => {
+  router.get('/:id/print', numericOnly, requirePermission(F, 'print'), async (req, res) => {
     const db = getDb();
+    await graphsForReport(getDb, Number(req.params.id));
     const report = collectReport(db, Number(req.params.id));
     if (!report) return res.status(404).send('That transmission is not on the record.');
     const template = loadTemplate(db, text(req.query.template, 40));
@@ -838,8 +861,9 @@ export function transmissionReportRoutes() {
    * specimen, because the page is the patient register: its name, age and
    * collection date belong on the report. Nothing it sends is stored.
    */
-  router.post('/:id/print', numericOnly, requirePermission(F, 'print'), (req, res) => {
+  router.post('/:id/print', numericOnly, requirePermission(F, 'print'), async (req, res) => {
     const db = getDb();
+    await graphsForReport(getDb, Number(req.params.id));
     const details = pageDetails(req.body);
     const report = collectReport(db, Number(req.params.id), details);
     if (!report) return res.status(404).send('That transmission is not on the record.');
@@ -864,10 +888,11 @@ export function transmissionReportRoutes() {
   });
 
   /** Several, in one document — a morning's run printed in one pass. */
-  router.get('/print', requirePermission(F, 'print'), (req, res) => {
+  router.get('/print', requirePermission(F, 'print'), async (req, res) => {
     const db = getDb();
     const wanted = ids(req.query.ids);
     if (!wanted.length) return res.status(400).send('Choose at least one transmission to print.');
+    await Promise.all(wanted.map(id => graphsForReport(getDb, id)));
     const reports = wanted.map(id => collectReport(db, id)).filter(Boolean) as NonNullable<ReturnType<typeof collectReport>>[];
     if (!reports.length) return res.status(404).send('None of those transmissions is on the record.');
     const template = loadTemplate(db, text(req.query.template, 40));
@@ -884,6 +909,7 @@ export function transmissionReportRoutes() {
     const db = getDb();
     const wanted = ids(req.query.ids);
     if (!wanted.length) return res.status(400).json({ error: 'Choose at least one transmission to export.' });
+    await Promise.all(wanted.map(id => graphsForReport(getDb, id)));
     const reports = wanted.map(id => collectReport(db, id)).filter(Boolean) as NonNullable<ReturnType<typeof collectReport>>[];
     if (!reports.length) return res.status(404).json({ error: 'None of those transmissions is on the record.' });
 

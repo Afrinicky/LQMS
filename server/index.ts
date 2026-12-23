@@ -157,9 +157,9 @@ export function createApiServer() {
    */
   installFormulaStore(getDb);
   /*
-   * The reference intervals this system ships with, loaded once so a report
-   * has ranges the first time it is printed. It writes only where the
-   * laboratory holds nothing for that exact population, and never runs twice.
+   * The reference intervals this system ships with, so a report has ranges the
+   * first time it is printed. A parameter the laboratory has set or removed
+   * the ranges of is left as it is.
    */
   try {
     const seeded = seedShippedIntervals(getDb(), null);

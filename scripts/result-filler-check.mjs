@@ -946,7 +946,7 @@ const hgb = (afterRanges.json?.report?.parameters ?? []).find(p => /HGB|haemoglo
  * named so that a change to either is noticed here.
  */
 check('and a result is then read against one',
-  hgb?.referenceLow === '13.5' && hgb?.referenceHigh === '17.5'
+  hgb?.referenceLow === '13.9' && hgb?.referenceHigh === '16.7'
   && /male/.test(hgb?.referencePopulation ?? ''),
   JSON.stringify(hgb));
 
@@ -990,23 +990,24 @@ const differentialId = differentialReport.json?.rows?.[0]?.id;
 const differential = await j(`/transmission-reports/${differentialId}`, { token: ADMIN });
 const parameterRange = (code) => {
   const found = (differential.json?.report?.parameters ?? []).find(p => p.code === code);
-  return found ? `${found.referenceLow}-${found.referenceHigh}` : null;
+  // Its unit is unknown to the register here, so the range is stated with its own unit.
+  return found ? (found.referenceText ?? `${found.referenceLow}-${found.referenceHigh}`) : null;
 };
 check('the absolute neutrophil count is read against the absolute range',
-  parameterRange('NEUT#') === '2.00-7.00', `NEUT# -> ${parameterRange('NEUT#')}`);
+  parameterRange('NEUT#') === '1.8 – 7.5 10³/µL', `NEUT# -> ${parameterRange('NEUT#')}`);
 /*
  * The figures moved when the shipped intervals were added — the adult
- * differential band is 40-75% rather than the 50-70% the laboratory's forms
+ * differential band is 40-80% rather than the 50-70% the laboratory's forms
  * carry — but the thing being guarded did not: the percentage must be read
  * against a percentage and never against the absolute count's range. So both
  * are pinned AND asserted to be different from one another, which is the
  * failure this check exists to catch and the one a figure alone would miss.
  */
 check('and the percentage against the percentage range',
-  parameterRange('NEUT%') === '40.0-75.0' && parameterRange('NEUT%') !== parameterRange('NEUT#'),
+  parameterRange('NEUT%') === '40 – 80 %' && parameterRange('NEUT%') !== parameterRange('NEUT#'),
   `NEUT% -> ${parameterRange('NEUT%')}, NEUT# -> ${parameterRange('NEUT#')}`);
 check('the same holds for the reticulocytes',
-  parameterRange('RET#') === '25-75' && parameterRange('RET%') === '0.5-2.0'
+  parameterRange('RET#') === '20 – 80 10⁹/L' && parameterRange('RET%') === '0.5 – 1.5 %'
   && parameterRange('RET#') !== parameterRange('RET%'),
   `RET# -> ${parameterRange('RET#')}, RET% -> ${parameterRange('RET%')}`);
 

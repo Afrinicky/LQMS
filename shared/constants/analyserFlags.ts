@@ -74,7 +74,7 @@ const RBC_MESSAGES = [
   'RBC_Agglutination?', 'Turbidity/HGB_Interference?', 'Iron_Deficiency?',
   'HGB_Defect?', 'Fragments?', 'IRBC?', 'Dimorphic_Population?',
   'Anisocytosis', 'Microcytosis', 'Macrocytosis', 'Hypochromia',
-  'Anemia', 'Anaemia', 'Erythrocytosis', 'RET_Abn_Scattergram', 'RBC_Abn_Distribution',
+  'Anemia', 'Anaemia', 'Erythrocytosis', 'RET_Abn_Scattergram', 'RBC_Abn_Distribution', 'Reticulocytosis',
 ];
 
 const PLT_MESSAGES = [
@@ -82,13 +82,32 @@ const PLT_MESSAGES = [
   'Thrombocytopenia', 'Thrombocytosis', 'Giant_PLT?',
 ];
 
+/*
+ * The analyser's overall judgement of the sample, and what it asks to be done
+ * next. An XN sends one only when it applies, with a mark in the flag field
+ * and nothing in the value.
+ */
+const JUDGEMENTS = [
+  'Positive_Diff', 'Positive_Morph', 'Positive_Count', 'Error_Func', 'Error_Result', 'Pancytopenia',
+  'Action_Message_Delta', 'Action_Message_Diff', 'Action_Message_Ret', 'Action_Message_NRBC', 'Action_Message_Aspiration',
+  'Delta_Check', 'Retest', 'Rerun', 'Reflex',
+];
+
 const GROUPED: Array<[MessageGroup, string[]]> = [
-  ['wbc', WBC_MESSAGES], ['rbc', RBC_MESSAGES], ['plt', PLT_MESSAGES],
+  ['wbc', WBC_MESSAGES], ['rbc', RBC_MESSAGES], ['plt', PLT_MESSAGES], ['other', JUDGEMENTS],
 ];
 
 const MESSAGE_GROUP = new Map<string, MessageGroup>();
 for (const [group, codes] of GROUPED) {
   for (const code of codes) MESSAGE_GROUP.set(squash(code), group);
+}
+
+const JUDGEMENT = new Set(JUDGEMENTS.map(squash));
+
+/** Does this value name a picture file rather than state a quantity? */
+export function namesPicture(value: unknown): boolean {
+  const text = String(value ?? '').trim();
+  return /^(PNG|BMP|JPE?G|GIF)[&^\\]/i.test(text) || /\.(png|bmp|jpe?g|gif)$/i.test(text);
 }
 
 /**
@@ -146,7 +165,7 @@ export function messageGroup(code: unknown, analyte?: unknown): MessageGroup {
   // into "Other", which is a heading that tells a reader nothing.
   const text = `${String(code ?? '')} ${String(analyte ?? '')}`.toUpperCase();
   if (/\b(WBC|LYMPH|NEUT|BLAST|GRAN|MONO|EOS|BASO|NRBC)/.test(text)) return 'wbc';
-  if (/\b(RBC|HGB|HB|RET|ANEM|ANAEM|IRON|FRAGMENT)/.test(text)) return 'rbc';
+  if (/\b(RBC|HGB|HB|RET|ANEM|ANAEM|IRON|FRAGMENT|MICRO|MACRO|HYPO|HYPER)/.test(text)) return 'rbc';
   if (/\b(PLT|PLATELET|THROMBO)/.test(text)) return 'plt';
   return 'other';
 }
@@ -160,6 +179,9 @@ export function messageGroup(code: unknown, analyte?: unknown): MessageGroup {
  * is not ours to improve on.
  */
 export function messageText(code: unknown, analyte?: unknown): string {
+  const judged = JUDGEMENT.has(squash(code)) ? /^positive[_\s]?(diff|morph|count)/i.exec(String(code ?? '').trim()) : null;
+  // "Positive Diff" is the analyser's shorthand for the part of the count it judged abnormal.
+  if (judged) return `Positive (${{ diff: 'differential', morph: 'morphology', count: 'count' }[judged[1].toLowerCase()]})`;
   const source = String(analyte ?? '').trim() || String(code ?? '').trim();
   return source.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -171,11 +193,17 @@ export function messageText(code: unknown, analyte?: unknown): string {
  * of 0 against everything it did not suspect. Printing all of them would put
  * "PLT Clumps? 0" on a report, which reads as a finding to anybody who has not
  * been told it means the opposite. So a message counts as raised only when the
- * analyser put something other than zero against it.
+ * analyser put something other than zero against it, in the value or, where it
+ * left the value empty, in the flag. A judgement is sent only when it applies,
+ * so one that says nothing to the contrary is raised by being sent.
  */
-export function messageWasRaised(value: unknown): boolean {
+export function messageWasRaised(value: unknown, flag?: unknown, code?: unknown, analyte?: unknown): boolean {
   const text = String(value ?? '').trim();
-  if (!text) return false;
+  if (!text) {
+    const mark = String(flag ?? '').trim();
+    if (mark) return !/^(n|normal|0)$/i.test(mark);
+    return JUDGEMENT.has(squash(code)) || JUDGEMENT.has(squash(analyte));
+  }
   const number = Number(text);
   if (Number.isFinite(number)) return number > 0;
   // A worded message — "Anemia" with no number — is raised by being sent.

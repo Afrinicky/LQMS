@@ -9197,7 +9197,21 @@ CREATE TABLE IF NOT EXISTS rf_reference_ranges (
   updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_rf_ranges_key ON rf_reference_ranges(analyte_key, is_active);
+
+-- Which parameters' shipped intervals this register has been given, and from
+-- which set, so an interval the laboratory removed is not put back.
+CREATE TABLE IF NOT EXISTS rf_reference_range_sets (
+  analyte_key TEXT PRIMARY KEY,
+  set_no INTEGER NOT NULL
+);
 `);
+  // The analyser a range was set for. Null applies to every analyser.
+  // A shipped range a later set replaced is kept, dated, for the reports signed on it.
+  {
+    const cols = new Set((database.prepare('PRAGMA table_info(rf_reference_ranges)').all() as Array<{ name: string }>).map(c => c.name));
+    if (!cols.has('profile_key')) database.exec('ALTER TABLE rf_reference_ranges ADD COLUMN profile_key TEXT');
+    if (!cols.has('superseded_at')) database.exec('ALTER TABLE rf_reference_ranges ADD COLUMN superseded_at TEXT');
+  }
 
 
   /*

@@ -116,7 +116,8 @@
     "check:extreme-values": "npx tsx scripts/extreme-values-check.mjs",
     "check:repeat-transmission": "npx tsx scripts/repeat-transmission-check.mjs",
     "check:filler-bubble": "xvfb-run -a npx tsx scripts/filler-bubble-check.mjs",
-    "check:analyser-graphs": "npx tsx scripts/analyser-graphs-check.mjs"
+    "check:analyser-graphs": "npx tsx scripts/analyser-graphs-check.mjs",
+    "check:lab-report": "npx tsx scripts/lab-report-check.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.4",
